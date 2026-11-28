@@ -76,6 +76,24 @@ export async function scopedPositions(db: Database, table: ScopedTable, order: L
   return positionRows.parse(rows).map(row => ({ id: row.id, ...(row.t ? { updatedAt: row.t } : {}) }));
 }
 
+/** A schedule list filter: its kind, and whether it is enabled. */
+export interface ScheduleFilter { kind?: 'assessment' | 'vulnerabilities' | 'scan'; enabled?: boolean }
+/**
+ * Schedules the scope can read, by ascending ID. A schedule's scope is the one stored with its
+ * actor (`actor.scope`, the scope it was configured for).
+ */
+export async function scopedSchedulePositions(db: Database, scope: Scope, query: ListQuery, filter: ScheduleFilter = {}): Promise<ListPosition[]> {
+  if (!Number.isInteger(query.limit) || query.limit < 1) throw new DomainError('INVALID_LIST_QUERY', 400);
+  const after = query.after === undefined ? undefined : decodeListCursor('id', query.after);
+  const id = Prisma.raw('id');
+  const rows: unknown = await db.$queryRaw`SELECT id FROM "Schedule"
+    WHERE "installationId" = ${scope.installationId} AND ${scopeCondition(Prisma.raw(`actor->'scope'`), scope)}
+    ${filter.kind === undefined ? Prisma.empty : Prisma.sql`AND kind = ${filter.kind}`}
+    ${filter.enabled === undefined ? Prisma.empty : Prisma.sql`AND enabled = ${filter.enabled}`}
+    ${cursorCondition('id', after, id, id)} ORDER BY id ASC LIMIT ${query.limit + 1}`;
+  return positionRows.parse(rows).map(row => ({ id: row.id }));
+}
+
 /** Plans whose current revision the scope can read, most recently changed first. */
 export async function scopedPlanPositions(db: Database, scope: Scope, query: ListQuery): Promise<ListPosition[]> {
   if (!Number.isInteger(query.limit) || query.limit < 1) throw new DomainError('INVALID_LIST_QUERY', 400);

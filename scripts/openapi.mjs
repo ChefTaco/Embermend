@@ -29,6 +29,14 @@ const queries = new Map([
   ['/hive/events', [{ name: 'after', in: 'query', required: false, description: 'Opaque cursor from a previous page; events strictly after it are returned', schema: { type: 'string', pattern: '^[A-Za-z0-9._~:-]{1,512}$' } }, { name: 'limit', in: 'query', required: false, description: 'Page size from 1 to 200; larger values are clamped to 200', schema: { type: 'integer', minimum: 1, default: 50 } }]],
 ]);
 for (const [path, item] of listItems) getResponses.set(path, listed(item));
+// Schedules are always one cursor page; `kind` and `enabled` filter it.
+getResponses.set('/schedules', c.schedulePageSchema);
+queries.set('/schedules', [
+  { ...listQuery[0], description: 'Opaque cursor from a previous page; returns the page after it' },
+  { ...listQuery[1], description: 'Page size from 1 to 200 (default 50); larger values are clamped to 200' },
+  { name: 'kind', in: 'query', required: false, description: 'Only schedules of this kind', schema: { type: 'string', enum: c.scheduleSchema.shape.kind.options } },
+  { name: 'enabled', in: 'query', required: false, description: 'Only enabled (`true`) or disabled (`false`) schedules', schema: { type: 'string', enum: ['true', 'false'] } },
+]);
 const schema = value => z.toJSONSchema(value, { target: 'draft-2020-12' });
 const paths = {};
 // registerHealthRoutes() serves the two probes; every other route is an app.get/app.post call.

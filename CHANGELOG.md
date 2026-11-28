@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- A narrower operator-only permission, `jobs:recover` (Oathweave `embermend:jobs:recover`), for reconciling an unknown job: `POST /api/v1/jobs/{id}/reconcile` and the observation it queues now accept it as well as `recover`. It allows only observing the original work: it cannot authorize or dispatch a recovery action and does not release an unreserved provider operation, which still need `recover`. Like `approve`, `policy`, `exception` and `recover`, a coordinator or integration grant carrying it is refused at sign-in (`NON_OPERATOR_AUTHORITY_ESCALATION`). Covered by unit and PostgreSQL integration tests.
+- Ardent plugin tool `embermend_job_reconcile`, which asks Embermend to reconcile an unknown job and returns the observation job's ID. It is offered only in `direct` tasks, never to peer agents or scheduled runs, and it needs an operator credential (an operator's `EMBERMEND_TOKEN`); with the coordinator's OAuth client credentials it refuses before sending anything, with code `OPERATOR_RECOVERY_REQUIRED` and effect `none`.
+- `GET /api/v1/schedules` lists the schedules in the caller's scope, so HiveXUI can show and edit recurring work. It returns one cursor page (`{ data, nextCursor }`, `schedulePageSchema`) by ascending ID, with `limit` (1 to 200, default 50), `after`, and the filters `kind` and `enabled` (`scheduleFilterSchema`). It needs `read`. Each item is in the shape `POST /api/v1/schedules` takes, without the stored actor. Covered by a PostgreSQL integration test and the OpenAPI document.
+
 ### Changed
 
 - `npm run verify` (and so CI) fails when a document names a version that is no longer current
@@ -13,6 +19,16 @@
   and the suite setup guide link follows the Hive repository instead of the 3.14.3 tag.
 - CI checks that every workflow uses actions by commit SHA with a version comment (the HiveCommon
   `hive-devtools` Actions pin check); the required `Verify` check now includes it.
+- The reconcile route refuses a coordinator or integration with `OPERATOR_AUTHORITY_REQUIRED` (403) before checking its permissions; it used to answer `SCOPE_OR_PERMISSION_DENIED` (also 403). Operators are unaffected.
+- Reconciling an execution writes the `execution.reconciled` audit row only when the observed state or ownership release changes. Before, every observation wrote one, including the once-a-second observations of a campaign waiting on an unknown Magnus receipt and each `GET /api/v1/operations/{id}`. So the audit export, Hive events and Cindertrace got a new unknown-effect record every time. The execution row is still updated on every observation.
+
+### Upgrade notes
+
+- Nothing to do: operators holding `recover` reconcile jobs exactly as before. To let someone reconcile jobs without `recover`, give their Oathweave role `embermend:jobs:recover` (Oathweave roles mode) or add `jobs:recover` to their operator grant, and list it in the browser client's policy if they should use it from HiveXUI.
+- No migration, but rolling back to 0.6.1 or earlier needs two steps first. Earlier releases parse permissions strictly, so they do not know `jobs:recover`:
+  - A grants file (`EMBERMEND_IDENTITY_GRANTS` or `EMBERMEND_IDENTITY_GRANTS_FILE`) that lists `jobs:recover` anywhere fails to parse as a whole, which refuses every grant in it. Remove `jobs:recover` from the grants before starting an earlier image.
+  - Jobs, schedules and queued schedule deliveries store their actor's permissions. One stored for an operator who holds `jobs:recover` (for example a reconciliation requested with it) fails to parse on an earlier worker. Before rolling back, let those jobs finish or settle them, and disable or recreate those schedules without the permission.
+  - Oathweave roles carrying `embermend:jobs:recover` are ignored by earlier releases and need no change.
 
 ### Fixed
 

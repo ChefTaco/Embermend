@@ -15,8 +15,15 @@ export const timestamp = z.iso.datetime({ offset: true });
 export const jsonObject = z.record(z.string(), z.json());
 export const scopeSchema = z.object({ installationId: id, applicationIds: z.array(id).max(1000), targetIds: z.array(id).max(1000) }).strict();
 export type Scope = z.infer<typeof scopeSchema>;
-export const permissions = ['read', 'evidence', 'evidence-restricted', 'assess', 'prepare', 'propose', 'publish-explanation', 'execute', 'approve', 'policy', 'repository-write', 'merge', 'artifact-publish', 'deploy', 'exception', 'recover', 'ingest', 'audit:read'] as const;
+export const permissions = ['read', 'evidence', 'evidence-restricted', 'assess', 'prepare', 'propose', 'publish-explanation', 'execute', 'approve', 'policy', 'repository-write', 'merge', 'artifact-publish', 'deploy', 'exception', 'recover', 'jobs:recover', 'ingest', 'audit:read'] as const;
 export type Permission = (typeof permissions)[number];
+/**
+ * Permissions only an operator may hold: a coordinator or integration grant carrying one is
+ * refused. `jobs:recover` lets an operator ask Embermend to observe an unknown job's original
+ * work (reconciliation) without the wider `recover`, which also authorizes recovery actions and
+ * releases unreserved provider operations; `recover` still implies it.
+ */
+export const operatorOnlyPermissions: readonly Permission[] = ['approve', 'policy', 'exception', 'recover', 'jobs:recover'];
 export interface Actor { id: string; kind: 'operator' | 'coordinator' | 'integration'; permissions: ReadonlySet<Permission>; scope: Scope }
 export const coverageSchema = z.object({
   status: z.enum(['complete', 'partial', 'unsupported', 'stale', 'failed', 'canceled']),
@@ -190,6 +197,10 @@ export const sourceResultSchema = z.object({ repositoryId: id, commit: revision,
 export const relationshipSchema = z.object({ id, scope: scopeSchema, fromId: id, toId: id, kind: z.enum(['owns-source', 'built-from', 'deployed-as', 'runs-on', 'managed-by', 'replaces']), provenance: provenanceSchema }).strict();
 export const profileAssignmentSchema = z.object({ id, scope: scopeSchema, profileId: id, profileVersion: id, targetIds: z.array(id).min(1), impact: z.string().min(1).max(4000), supersedes: id.nullable() }).strict();
 export const scheduleSchema = z.object({ id, scope: scopeSchema, kind: z.enum(['assessment', 'vulnerabilities', 'scan']), payload: z.unknown(), intervalSeconds: z.number().int().min(300).max(2592000), nextAt: timestamp, enabled: z.boolean() }).strict();
+/** `GET /api/v1/schedules` query filters: the schedule kind, and `true` or `false` for enabled. */
+export const scheduleFilterSchema = z.object({ kind: scheduleSchema.shape.kind.optional(), enabled: z.enum(['true', 'false']).optional() }).strict();
+/** One page of `GET /api/v1/schedules`: schedules in the shape `POST /api/v1/schedules` takes, by ascending ID. */
+export const schedulePageSchema = z.object({ data: z.array(scheduleSchema), nextCursor: z.string().nullable() }).strict();
 export const compatibilitySchema = z.object({ product: z.literal('embermend'), version: id, protocol: z.literal(1), magnusRequired: z.literal(true), operatorSurface: z.literal('hivexui'), runtime: id, storage: z.literal('postgresql'), supportedTargets: z.array(id) }).strict();
 export const readinessSchema = z.object({ status: z.enum(['ready', 'degraded']), serviceAvailable: z.literal(true), assessmentReady: z.boolean(), managedDispatch: z.boolean(), eligibleTargets: z.number().int().min(0), blockers: z.array(id), capabilities: capabilitySchema.nullable() }).strict();
 

@@ -4,11 +4,12 @@ import { observationSchema, relationshipSchema, profileAssignmentSchema, profile
 import { audit, digest, json, lock, within, type Database, type Transaction } from '@hivemagnus/embermend-store';
 import { DomainError, requirePermission } from './authorization.js';
 import { visibleOccurrences } from './occurrence-access.js';
-import { LEGACY_LIST_LIMITS, listPage, scopedPositions, scopedRelationshipPositions, type ListQuery, type Page } from './listing.js';
+import { LEGACY_LIST_LIMITS, listPage, scopedPositions, scopedRelationshipPositions, scopedSchedulePositions, type ListQuery, type Page, type ScheduleFilter } from './listing.js';
 
 type Relationship = z.infer<typeof relationshipSchema>;
 type ProfileAssignment = z.infer<typeof profileAssignmentSchema>;
 type Exception = z.infer<typeof exceptionSchema>;
+type Schedule = z.infer<typeof scheduleSchema>;
 
 export class Records {
   constructor(private readonly db: Database) {}
@@ -97,6 +98,22 @@ export class Records {
       const data = { installationId: value.scope.installationId, actor: json({ ...actor, scope: value.scope, permissions: [...actor.permissions] }), kind: value.kind, payload: json(payload), intervalSeconds: value.intervalSeconds, nextAt: new Date(value.nextAt), enabled: value.enabled };
       await tx.schedule.upsert({ where: { id: value.id }, create: { id: value.id, ...data }, update: data }); await audit(tx, actor, 'schedule.configured', value.id);
     }); return value.id;
+  }
+  /**
+   * One page of the schedules the actor's scope covers, by ascending ID, each in the shape
+   * `POST /schedules` takes, so a schedule can be changed by sending it back. Needs `read`;
+   * configuring one needs `policy` and `assess`. The stored actor is not returned.
+   */
+  async schedulesPage(actor: Actor, query: ListQuery, filter: ScheduleFilter = {}): Promise<Page<Schedule>> {
+    requirePermission(actor, 'read', actor.scope);
+    const positions = await scopedSchedulePositions(this.db, actor.scope, query, filter);
+    const rows = await this.db.schedule.findMany({ where: { id: { in: positions.slice(0, query.limit).map(position => position.id) } } });
+    const stored = z.object({ scope: scopeSchema }).passthrough();
+    return listPage(positions, new Map(rows.flatMap(row => {
+      const owner = stored.safeParse(row.actor); if (!owner.success || !within(actor.scope, owner.data.scope)) return [];
+      const value = scheduleSchema.safeParse({ id: row.id, scope: owner.data.scope, kind: row.kind, payload: row.payload, intervalSeconds: row.intervalSeconds, nextAt: row.nextAt.toISOString(), enabled: row.enabled });
+      return value.success ? [[row.id, value.data] as const] : [];
+    })), query, 'id');
   }
   async campaignReport(actor: Actor, campaignId: string) {
     requirePermission(actor, 'read', actor.scope);

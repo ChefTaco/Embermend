@@ -3,7 +3,7 @@ import type { JWTVerifyGetKey } from 'jose';
 import { createOathweaveVerifier, createServiceTokenProvider, isOathweaveError, statusForReason, type ServiceTokenProvider } from '@hivemagnus/hive-common/oathweave';
 import { z } from 'zod';
 import { roleAuthority, type AccountLookup, type RoleScopes } from './oathweave-roles.js';
-import { capabilitySchema, operationRequestSchema, receiptSchema, permissions, scopeSchema, jsonObject, type Actor, type OperationRequest, type Receipt } from '@hivemagnus/embermend-contracts';
+import { capabilitySchema, operationRequestSchema, receiptSchema, permissions, operatorOnlyPermissions, scopeSchema, jsonObject, type Actor, type OperationRequest, type Receipt } from '@hivemagnus/embermend-contracts';
 
 export class IntegrationError extends Error { constructor(public readonly code: string, public readonly uncertain: boolean) { super(code); } }
 export function endpoint(value: string, allowLoopback = false): URL {
@@ -87,7 +87,7 @@ export function oathweaveAuthenticator(config: { issuer: string; jwksUrl: string
       if (principal.kind !== 'user' || !Array.isArray(principal.claims['roles'])) throw new Error('OPERATOR_USER_TOKEN_REQUIRED');
     } else if (principal.kind !== 'service' || principal.clientId !== grant.subject) throw new Error('SERVICE_SUBJECT_MISMATCH');
     const allowed = grant.permissions.filter(permission => principal.permissions.includes(`embermend:${permission}`));
-    if (grant.kind !== 'operator' && allowed.some(permission => ['approve', 'policy', 'exception', 'recover'].includes(permission))) throw new Error('NON_OPERATOR_AUTHORITY_ESCALATION');
+    if (grant.kind !== 'operator' && allowed.some(permission => operatorOnlyPermissions.includes(permission))) throw new Error('NON_OPERATOR_AUTHORITY_ESCALATION');
     if (grant.kind === 'coordinator' && allowed.includes('ingest')) throw new Error('COORDINATOR_CANNOT_VALIDATE_ITS_OWN_EVIDENCE');
     return { id: grant.subject, kind: grant.kind, scope: grant.scope, permissions: new Set(allowed) };
   };

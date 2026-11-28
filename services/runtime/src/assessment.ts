@@ -3,12 +3,12 @@ import { z } from 'zod';
 import { assessmentRequestSchema, vulnerabilityAssessmentSchema, scanRequestSchema, sourceRequestSchema, sourceResultSchema, preparationSchema, preparationResultSchema, profileSchema, entitySchema, evidenceSchema, scanResultSchema, type Actor, type OperationRequest, type Action, type Receipt } from '@hivemagnus/embermend-contracts';
 import { digest, json, audit } from '@hivemagnus/embermend-store';
 import { ingestVulnerabilities } from './vulnerabilities.js';
-import { DomainError, requirePermission, assertTarget, type Embermend } from '@hivemagnus/embermend-core';
+import { DomainError, requirePermission, requireJobRecovery, assertTarget, type Embermend } from '@hivemagnus/embermend-core';
 import { reconcileDeploymentInventory } from './deployment-inventory.js';
 import { AssessmentLedger } from './assessment-ledger.js';
 
 export async function runAssessment(service: Embermend, actor: Actor, job: { id: string; kind: string; payload: unknown; deadline: Date }, signal: AbortSignal, lease: { jobId: string; owner: string; observeOnly: boolean }): Promise<unknown> {
-  requirePermission(actor, lease.observeOnly ? 'recover' : job.kind === 'preparation' ? 'prepare' : 'assess', actor.scope);
+  if (lease.observeOnly) requireJobRecovery(actor, actor.scope); else requirePermission(actor, job.kind === 'preparation' ? 'prepare' : 'assess', actor.scope);
   const scan = job.kind === 'scan' ? scanRequestSchema.parse(job.payload) : null;
   const preparation = job.kind === 'preparation' ? preparationSchema.parse(job.payload) : null;
   const source = job.kind === 'source' ? sourceRequestSchema.parse(job.payload) : null;

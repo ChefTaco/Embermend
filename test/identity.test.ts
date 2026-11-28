@@ -19,6 +19,15 @@ test('Oathweave users and machine identities have separate non-escalating author
   await assert.rejects(auth(await sign('fixture-coordinator', { actorType: 'SERVICE_ACCOUNT', token_type: 'access', clientId: 'fixture-coordinator', sessionId: 'forged-session' })));
   await assert.rejects(auth(await sign('fixture-coordinator', { actorType: 'SERVICE_ACCOUNT', token_type: 'access', clientId: 'fixture-coordinator' }, 3600)), (error: unknown) => isOathweaveError(error) && error.reason === 'invalid_lifetime');
 });
+test('a coordinator grant cannot carry the operator-only jobs:recover permission', async () => {
+  const pair = await generateKeyPair('RS256'); const publicKey = await exportJWK(pair.publicKey); publicKey.kid = 'fixture-key'; const keys = createLocalJWKSet({ keys: [publicKey] });
+  const request: typeof fetch = async () => Response.json({ sub: 'fixture-user' });
+  const auth = oathweaveAuthenticator({ issuer: 'https://identity.example.com', jwksUrl: 'https://identity.example.com/jwks', userinfoUrl: 'https://identity.example.com/userinfo', grants: [{ subject: 'fixture-user', kind: 'operator', permissions: ['read', 'jobs:recover'], scope }, { subject: 'fixture-coordinator', kind: 'coordinator', permissions: ['read', 'jobs:recover'], scope }] }, { keys, request });
+  const sign = async (subject: string, extra: Record<string, unknown>) => new SignJWT({ permissions: ['embermend:read', 'embermend:jobs:recover'], ...extra }).setProtectedHeader({ alg: 'RS256', kid: 'fixture-key' }).setIssuer('https://identity.example.com').setAudience('embermend').setSubject(subject).setJti('fixture-token-id').setIssuedAt().setExpirationTime(Math.floor(Date.now() / 1000) + 300).sign(pair.privateKey);
+  const operator = await auth(await sign('fixture-user', { actorType: 'USER', sessionId: 'fixture-session', clientId: 'hivexui-embermend', roles: [] }));
+  assert.equal(operator.kind, 'operator'); assert.equal(operator.permissions.has('jobs:recover'), true);
+  await assert.rejects(auth(await sign('fixture-coordinator', { actorType: 'SERVICE_ACCOUNT', token_type: 'access', clientId: 'fixture-coordinator' })), /NON_OPERATOR_AUTHORITY_ESCALATION/);
+});
 test('service token refresh is shared and cannot silently use an unscoped fallback', async () => {
   let calls = 0; const request: typeof fetch = async (_url, init) => { calls++; assert.ok(String(init?.body).includes('client_credentials')); return Response.json({ access_token: 'fixture-resource-token', expires_in: 300, token_type: 'Bearer' }); };
   const provider = new ResourceTokenProvider({ tokenUrl: 'https://identity.example.com/token', clientId: 'fixture-client', clientSecret: 'fixture-client-secret', scope: 'embermend:read' }, request);

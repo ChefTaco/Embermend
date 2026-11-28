@@ -15,7 +15,7 @@ import { AssessmentLedger } from '../../services/runtime/dist/assessment-ledger.
 import { reconcileDeploymentInventory } from '../../services/runtime/dist/deployment-inventory.js';
 import { createApi } from '../../services/runtime/dist/api.js';
 import { validateHiveEvent } from '@hivemagnus/hive-common/contracts';
-import { hiveEventPageSchema, hiveAuditPageSchema, hiveAuditRecordSchema } from '@hivemagnus/embermend-contracts';
+import { hiveEventPageSchema, hiveAuditPageSchema, hiveAuditRecordSchema, schedulePageSchema } from '@hivemagnus/embermend-contracts';
 
 const url = process.env['DATABASE_URL'];
 if (!url || !new URL(url).pathname.startsWith('/embermend_test') || !['127.0.0.1', 'localhost'].includes(new URL(url).hostname)) throw new Error('Explicit loopback embermend_test PostgreSQL database required');
@@ -88,6 +88,18 @@ test('PostgreSQL-backed security and execution invariants', async t => {
     await assert.rejects(service.dispatch(coordinator, 'fixture-plan', 'fixture-action'), /UNKNOWN_EXECUTION/);
     const held = await db.execution.findFirstOrThrow(); assert.equal(held.state, 'unknown');
     const restarted = new Embermend(db, magnus); const reconciled = await restarted.dispatch(coordinator, 'fixture-plan', 'fixture-action'); assert.equal(reconciled.state, 'completed'); assert.equal(magnus.requests.length, 1); assert.equal(reconciled.operationId, held.id);
+  });
+  await t.test('repeated observation of an unchanged unknown effect is audited once', async () => {
+    const { service, magnus } = await reset(); await service.propose(coordinator, plan()); await service.publish(coordinator, plan().id, 1); await service.policy(operator, policy()); await service.authorizePolicy(coordinator, plan().id, 'fixture-policy'); magnus.loseReply = true;
+    await assert.rejects(service.dispatch(coordinator, plan().id, 'fixture-action'), /UNKNOWN_EXECUTION/);
+    const execution = await db.execution.findFirstOrThrow(); const completed = magnus.receipts.get(execution.id); assert.ok(completed);
+    let state: 'unknown' | 'completed' = 'unknown';
+    magnus.receipt = async () => state === 'unknown' ? { ...completed, state: 'unknown', ownershipReleased: false, result: {}, observedAt: now() } : completed;
+    for (let attempt = 0; attempt < 3; attempt++) assert.equal((await service.reconcile(operator, execution.id)).state, 'unknown');
+    const rows = () => db.audit.findMany({ where: { operation: 'execution.reconciled', subjectId: execution.id } });
+    assert.equal((await rows()).length, 1);
+    state = 'completed'; assert.equal((await service.reconcile(operator, execution.id)).state, 'completed');
+    assert.deepEqual((await rows()).map(row => z.object({ state: z.string() }).passthrough().parse(row.details).state).sort(), ['completed', 'unknown']);
   });
   await t.test('an older concurrent native observation cannot overwrite completed ownership release', async () => {
     const { service, magnus } = await reset(); await service.propose(coordinator, plan()); await service.publish(coordinator, plan().id, 1); await service.policy(operator, policy()); await service.authorizePolicy(coordinator, plan().id, 'fixture-policy'); magnus.loseReply = true;
@@ -304,6 +316,34 @@ test('PostgreSQL-backed security and execution invariants', async t => {
     await service.propose(coordinator, plan()); await service.publish(coordinator, 'fixture-plan', 1);
     const response = await app.request('/api/v1/decisions', { method: 'POST', headers: { authorization: 'Bearer fixture-coordinator-token', 'content-type': 'application/json' }, body: JSON.stringify({ planId: 'fixture-plan', revision: 1, digest: digest(await service.plan(operator, 'fixture-plan')), decision: 'approve', expiresAt: later() }) }); assert.equal(response.status, 403);
   });
+  await t.test('schedules are listed by page within the reader scope, filtered by kind and enabled', async () => {
+    const { service } = await reset();
+    const deadline = later(); const nextAt = later();
+    const assessment = (id: string, enabled: boolean) => ({ id, scope, kind: 'assessment' as const, payload: { id: `${id}-request`, scope, targetIds: ['fixture-node'], profileId: 'fixture-inventory', profileVersion: '1', deadline }, intervalSeconds: 3600, nextAt, enabled });
+    for (const id of ['fixture-schedule-a', 'fixture-schedule-c', 'fixture-schedule-d']) await service.records.schedule(operator, assessment(id, id !== 'fixture-schedule-d'));
+    await service.records.schedule(operator, { id: 'fixture-schedule-b', scope, kind: 'vulnerabilities', payload: { id: 'fixture-schedule-b-request', scope, targetId: 'fixture-node', kind: 'ubuntu', imageRef: null, deadline }, intervalSeconds: 86400, nextAt, enabled: true });
+    const elsewhere = { installationId: 'other-installation', applicationIds: [], targetIds: [] };
+    await db.schedule.create({ data: { id: 'fixture-schedule-0-other', installationId: elsewhere.installationId, actor: serializeActor({ ...operator, scope: elsewhere }), kind: 'assessment', payload: json({}), intervalSeconds: 3600, nextAt: new Date(nextAt) } });
+    const tokens = new Map<string, Actor>([['operator', operator], ['reader', { ...operator, id: 'fixture-reader', permissions: new Set(['read']) }], ['narrow', { ...operator, scope: { ...scope, targetIds: [] } }], ['none', { ...operator, permissions: new Set(['evidence']) }]]);
+    const app = createApi(service, async token => { const actor = tokens.get(token); if (!actor) throw new Error('invalid'); return actor; });
+    const get = (path: string, token?: string) => app.request(path, token ? { headers: { authorization: `Bearer ${token}` } } : {});
+    const page = async (path: string, token = 'reader') => { const response = await get(path, token); assert.equal(response.status, 200, path); return schedulePageSchema.parse(await response.json()); };
+    assert.equal((await get('/api/v1/schedules')).status, 401);
+    assert.equal((await get('/api/v1/schedules', 'none')).status, 403);
+    for (const query of ['?kind=reboot', '?enabled=yes', '?limit=0', '?after=!!']) assert.equal((await get(`/api/v1/schedules${query}`, 'reader')).status, 400, query);
+    const all = await page('/api/v1/schedules');
+    assert.deepEqual(all.data.map(item => item.id), ['fixture-schedule-a', 'fixture-schedule-b', 'fixture-schedule-c', 'fixture-schedule-d']); assert.equal(all.nextCursor, null);
+    // Each schedule is in the shape POST /schedules takes, so it can be sent back to change it.
+    assert.deepEqual(all.data[0], { ...assessment('fixture-schedule-a', true), nextAt: new Date(nextAt).toISOString() });
+    const first = await page('/api/v1/schedules?limit=3'); assert.equal(first.data.length, 3); assert.ok(first.nextCursor);
+    assert.deepEqual((await page(`/api/v1/schedules?limit=3&after=${first.nextCursor}`)).data.map(item => item.id), ['fixture-schedule-d']);
+    assert.deepEqual((await page('/api/v1/schedules?kind=vulnerabilities')).data.map(item => item.id), ['fixture-schedule-b']);
+    assert.deepEqual((await page('/api/v1/schedules?kind=assessment&enabled=false')).data.map(item => item.id), ['fixture-schedule-d']);
+    assert.deepEqual((await page('/api/v1/schedules?enabled=true')).data.map(item => item.id), ['fixture-schedule-a', 'fixture-schedule-b', 'fixture-schedule-c']);
+    // A narrower scope does not see schedules for targets outside it, and no reader sees another installation.
+    assert.deepEqual((await page('/api/v1/schedules', 'narrow')).data, []);
+    assert.equal((await page('/api/v1/schedules', 'operator')).data.some(item => item.id === 'fixture-schedule-0-other'), false);
+  });
   await t.test('audit export pages every committed audit row oldest first for authorized readers only', async () => {
     const { service } = await reset();
     await service.propose(coordinator, plan()); await service.publish(coordinator, 'fixture-plan', 1);
@@ -428,6 +468,15 @@ test('PostgreSQL-backed security and execution invariants', async t => {
     await assert.rejects(service.job({ ...observer, permissions: new Set(['read']) }, observationId), /SCOPE_OR_PERMISSION_DENIED/);
     await assert.rejects(service.reconcileJob(observer, id), /NOT_ELIGIBLE/);
     const rows = await db.evidence.findMany({ where: { subjectId: 'fixture-node' } }); assert.equal(rows.length, 2);
+  });
+  await t.test('an operator holding only jobs:recover reconciles an unknown job; coordinators and operators without it are refused', async () => {
+    const { service, magnus, id } = await interruptedAssessment();
+    await assert.rejects(service.reconcileJob({ ...coordinator, permissions: new Set([...coordinator.permissions, 'evidence', 'jobs:recover']) }, id), /OPERATOR_AUTHORITY_REQUIRED/);
+    await assert.rejects(service.reconcileJob({ ...operator, id: 'fixture-reader', permissions: new Set(['read', 'evidence'] as const) }, id), /SCOPE_OR_PERMISSION_DENIED/);
+    const observer = { ...operator, id: 'fixture-job-recoverer', permissions: new Set(['read', 'evidence', 'jobs:recover'] as const) };
+    const observationId = await service.reconcileJob(observer, id); await tick(service, 'fixture-jobs-recover-observer', AbortSignal.timeout(5000));
+    assert.equal((await service.job(operator, id)).status, 'completed'); assert.equal((await service.job(observer, observationId)).status, 'completed');
+    assert.equal(magnus.requests.length, 1, 'observation never dispatches again');
   });
   await t.test('post-ingestion result commit failure reuses the retained terminal inventory without rewriting evidence', async child => {
     const { service, magnus } = await reset();

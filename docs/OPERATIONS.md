@@ -58,7 +58,8 @@ In `oathweave` mode:
   `embermend:publish-explanation`, `embermend:execute`, `embermend:approve`,
   `embermend:policy`, `embermend:repository-write`, `embermend:merge`,
   `embermend:artifact-publish`, `embermend:deploy`, `embermend:exception`,
-  `embermend:recover`, `embermend:ingest` and `embermend:audit:read`. There are no
+  `embermend:recover`, `embermend:jobs:recover`, `embermend:ingest` and
+  `embermend:audit:read`. There are no
   wildcards. An operator holds `p` while one of its roles, assigned directly or through a
   group, carries `embermend:p`; a request also needs `embermend:p` on its token, so the
   `hivexui-embermend` browser client's policy (`IAM_BROWSER_CLIENT_POLICIES`) still caps
@@ -112,7 +113,10 @@ In `oathweave` mode:
    example `embermend-lab` with `embermend:read`, `embermend:evidence` and
    `embermend:assess`, and a separate `embermend-lab-approver` with `embermend:approve`.
    Keep standing `embermend:policy`, `embermend:exception` and `embermend:recover` in their
-   own roles and assign them only while needed.
+   own roles and assign them only while needed. An operator who only reconciles unknown
+   jobs needs `embermend:jobs:recover` (with `embermend:read` and `embermend:evidence`),
+   not `embermend:recover`. These operator-only permissions are refused on coordinator
+   and integration grants.
 3. Make sure the `hivexui-embermend` browser client policy in `IAM_BROWSER_CLIENT_POLICIES`
    lists every `embermend:*` permission operators should be able to use from HiveXUI.
 4. Assign the roles to people, directly or through a group.

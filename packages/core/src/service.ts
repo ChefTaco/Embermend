@@ -5,7 +5,7 @@ import { entitySchema, evidenceSchema, findingSchema, occurrenceSchema, planSche
 import { audit, digest, enqueue, json, lock, within, Prisma, type Database, type Transaction } from '@hivemagnus/embermend-store';
 import { redactObject, redact, IntegrationError, githubMergeOperationSchema, publicationDescriptorSchema, publicationResultSchema, type ArtifactPublisher, type PublicationDescriptor, type GitHubMergeOperation, type Magnus, type GitHubClient } from '@hivemagnus/embermend-integrations';
 import { matchesPath, safePath } from '@hivemagnus/embermend-scanner';
-import { DomainError, requirePermission, requireActionPermission, validateAction, policyCovers, assertTarget } from './authorization.js';
+import { DomainError, requirePermission, requireJobRecovery, requireActionPermission, validateAction, policyCovers, assertTarget } from './authorization.js';
 import { prioritize } from './priority.js';
 import { verifiedOccurrence } from './verification.js';
 
@@ -427,7 +427,11 @@ export class Embermend {
         if (facts(receipt) !== facts(prior)) throw new DomainError('EXECUTION_TERMINAL_RECEIPT_CONFLICT');
         return prior;
       }
-      await tx.execution.update({ where: { id: operationId }, data: { state: receipt.state, receipt: json(receipt) } }); await audit(tx, actor, 'execution.reconciled', operationId, { state: receipt.state, ownershipReleased: receipt.ownershipReleased }); return receipt;
+      await tx.execution.update({ where: { id: operationId }, data: { state: receipt.state, receipt: json(receipt) } });
+      // Audited only when the observed state or ownership changes: an unknown effect is observed
+      // again every second by a campaign, and repeated rows would flood the audit export.
+      if (!prior || prior.state !== receipt.state || prior.ownershipReleased !== receipt.ownershipReleased) await audit(tx, actor, 'execution.reconciled', operationId, { state: receipt.state, ownershipReleased: receipt.ownershipReleased });
+      return receipt;
     });
   }
   async verify(actor: Actor, input: unknown): Promise<string> {
@@ -554,7 +558,7 @@ export class Embermend {
       await lock(tx, `job-observation:${id}`);
       const row = await tx.job.findUnique({ where: { id } });
       if (!row || row.status !== 'unknown' || !['assessment', 'vulnerabilities', 'scan', 'preparation', 'source', 'campaign', 'build-observation'].includes(row.kind)) throw new DomainError('JOB_RECONCILIATION_NOT_ELIGIBLE');
-      const scope = z.object({ scope: scopeSchema }).parse(row.payload).scope; requirePermission(actor, 'recover', scope); requirePermission(actor, 'evidence', scope);
+      const scope = z.object({ scope: scopeSchema }).parse(row.payload).scope; requireJobRecovery(actor, scope); requirePermission(actor, 'evidence', scope);
       const prior = await tx.job.findFirst({ where: { kind: 'reconciliation', installationId: scope.installationId, payload: { path: ['originalJobId'], equals: id } }, orderBy: { createdAt: 'desc' } });
       if (prior && ['queued', 'running'].includes(prior.status)) return prior.id;
       // Observation has its own bounded deadline and never renews the original

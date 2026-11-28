@@ -1,12 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planSchema, type Verification } from '@hivemagnus/embermend-contracts';
-import { requirePermission, policyCovers, validateAction, assertTarget, verifiedOccurrence } from '@hivemagnus/embermend-core';
+import { requirePermission, requireJobRecovery, policyCovers, validateAction, assertTarget, verifiedOccurrence } from '@hivemagnus/embermend-core';
 import { redact, redactObject, endpoint } from '@hivemagnus/embermend-integrations';
 import { plan, policy, target, operator, coordinator, scope, evidence, finding, occurrence, coverage, now, hash, commit } from './fixtures.js';
 
 test('coordinator cannot approve, edit policy, accept exceptions, or authorize recovery', () => {
-  for (const permission of ['approve', 'policy', 'exception', 'recover'] as const) assert.throws(() => requirePermission({ ...coordinator, permissions: new Set([permission]) }, permission, scope), /OPERATOR_AUTHORITY/);
+  for (const permission of ['approve', 'policy', 'exception', 'recover', 'jobs:recover'] as const) assert.throws(() => requirePermission({ ...coordinator, permissions: new Set([permission]) }, permission, scope), /OPERATOR_AUTHORITY/);
+});
+test('reconciling an unknown job needs an operator holding jobs:recover or the wider recover', () => {
+  const observer = (held: Array<'read' | 'evidence' | 'recover' | 'jobs:recover'>) => ({ ...operator, permissions: new Set(held) });
+  requireJobRecovery(observer(['read', 'jobs:recover']), scope);
+  requireJobRecovery(observer(['read', 'recover']), scope);
+  assert.throws(() => requireJobRecovery(observer(['read', 'evidence']), scope), /SCOPE_OR_PERMISSION_DENIED/);
+  assert.throws(() => requireJobRecovery(observer(['jobs:recover']), { ...scope, targetIds: ['another-node'] }), /SCOPE_OR_PERMISSION_DENIED/);
+  // jobs:recover is narrower than recover: it never authorizes a recovery action.
+  assert.throws(() => requirePermission(observer(['jobs:recover']), 'recover', scope), /SCOPE_OR_PERMISSION_DENIED/);
+  for (const kind of ['coordinator', 'integration'] as const) assert.throws(() => requireJobRecovery({ ...coordinator, kind, permissions: new Set(['read', 'evidence', 'jobs:recover', 'recover']) }, scope), /OPERATOR_AUTHORITY_REQUIRED/);
 });
 test('scope grants are explicit and installation-bound', () => {
   assert.throws(() => requirePermission(operator, 'read', { ...scope, targetIds: ['another-node'] }), /DENIED/);

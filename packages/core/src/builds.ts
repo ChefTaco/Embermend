@@ -1,7 +1,7 @@
 import { buildObservationRequestSchema, buildSchema, entitySchema, type Actor, type Build, type BuildObservationRequest } from '@hivemagnus/embermend-contracts';
 import { audit, digest, enqueue, json, lock, within, type Database, type Transaction } from '@hivemagnus/embermend-store';
 import type { GitHubClient } from '@hivemagnus/embermend-integrations';
-import { DomainError, requirePermission } from './authorization.js';
+import { DomainError, requirePermission, requireJobRecovery } from './authorization.js';
 import { LEGACY_LIST_LIMITS, listPage, scopedPositions, type ListQuery, type Page } from './listing.js';
 
 export class Builds {
@@ -40,7 +40,7 @@ export class Builds {
   /** Observation performs only provider GETs. It cannot dispatch, retry or cancel a build. */
   async observe(actor: Actor, raw: unknown, lease: { jobId: string; owner: string; observeOnly: boolean }, signal: AbortSignal): Promise<Build> {
     const request = buildObservationRequestSchema.parse(raw);
-    requirePermission(actor, lease.observeOnly ? 'recover' : 'assess', request.scope); requirePermission(actor, 'evidence', request.scope);
+    if (lease.observeOnly) requireJobRecovery(actor, request.scope); else requirePermission(actor, 'assess', request.scope); requirePermission(actor, 'evidence', request.scope);
     const github = this.github; if (!github) throw new DomainError('GITHUB_PROVIDER_UNCONFIGURED');
     const bound = await this.db.$transaction(tx => this.binding(tx, actor, request));
     signal.throwIfAborted();

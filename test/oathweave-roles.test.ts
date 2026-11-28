@@ -21,6 +21,7 @@ const account = (roles: string[], permissions: string[], active = true): Oathwea
 test('role-derived authority: permissions from embermend:* role permissions, scope from mapped roles', () => {
   const derived = roleAuthority(account(['embermend-lab', 'embermend-lab-extra', 'unmapped'], ['embermend:read', 'embermend:assess', 'embermend:audit:read', 'iam:users:read', 'embermend:unknown', 'read']), scopes);
   assert.deepEqual(derived, { ok: true, scope: { installationId: 'fixture-installation', applicationIds: ['fixture-app', 'other-app'], targetIds: ['fixture-node', 'other-node'] }, permissions: ['read', 'assess', 'audit:read'] });
+  assert.deepEqual(roleAuthority(account(['embermend-lab'], ['embermend:read', 'embermend:jobs:recover']), scopes), { ok: true, scope: lab, permissions: ['read', 'jobs:recover'] });
   assert.deepEqual(roleAuthority(null, scopes), { ok: false, reason: 'OATHWEAVE_ACCOUNT_INACTIVE' });
   assert.deepEqual(roleAuthority(account(['embermend-lab'], ['embermend:read'], false), scopes), { ok: false, reason: 'OATHWEAVE_ACCOUNT_INACTIVE' });
   assert.deepEqual(roleAuthority(account(['unmapped'], ['embermend:read']), scopes), { ok: false, reason: 'OATHWEAVE_ROLE_SCOPE_REQUIRED' });
