@@ -5,7 +5,7 @@ import { entitySchema, evidenceSchema, findingSchema, occurrenceSchema, planSche
 import { audit, digest, enqueue, json, lock, within, Prisma, type Database, type Transaction } from '@hivemagnus/embermend-store';
 import { redactObject, redact, IntegrationError, githubMergeOperationSchema, publicationDescriptorSchema, publicationResultSchema, type ArtifactPublisher, type PublicationDescriptor, type GitHubMergeOperation, type Magnus, type GitHubClient } from '@hivemagnus/embermend-integrations';
 import { matchesPath, safePath } from '@hivemagnus/embermend-scanner';
-import { DomainError, requirePermission, requireActionPermission, validateAction, policyCovers, assertTarget } from './authorization.js';
+import { DomainError, requirePermission, requireJobRecovery, requireActionPermission, validateAction, policyCovers, assertTarget } from './authorization.js';
 import { prioritize } from './priority.js';
 import { verifiedOccurrence } from './verification.js';
 
@@ -554,7 +554,7 @@ export class Embermend {
       await lock(tx, `job-observation:${id}`);
       const row = await tx.job.findUnique({ where: { id } });
       if (!row || row.status !== 'unknown' || !['assessment', 'vulnerabilities', 'scan', 'preparation', 'source', 'campaign', 'build-observation'].includes(row.kind)) throw new DomainError('JOB_RECONCILIATION_NOT_ELIGIBLE');
-      const scope = z.object({ scope: scopeSchema }).parse(row.payload).scope; requirePermission(actor, 'recover', scope); requirePermission(actor, 'evidence', scope);
+      const scope = z.object({ scope: scopeSchema }).parse(row.payload).scope; requireJobRecovery(actor, scope); requirePermission(actor, 'evidence', scope);
       const prior = await tx.job.findFirst({ where: { kind: 'reconciliation', installationId: scope.installationId, payload: { path: ['originalJobId'], equals: id } }, orderBy: { createdAt: 'desc' } });
       if (prior && ['queued', 'running'].includes(prior.status)) return prior.id;
       // Observation has its own bounded deadline and never renews the original

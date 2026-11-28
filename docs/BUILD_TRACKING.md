@@ -18,7 +18,7 @@ findings, publish images or deploy them.
 Attempts have separate persistent identities and append-only evidence. Older
 provider responses cannot replace newer state. A terminal attempt cannot change
 its conclusion. Cancellation and expired worker leases prevent result writes.
-A separate operator with `read`, `evidence` and `recover` can reconcile an unknown
+A separate operator with `read`, `evidence` and `jobs:recover` (or `recover`) can reconcile an unknown
 observation using only provider GETs, preserving the original deadline and
 cancellation intent. A provider outage does not invalidate retained build facts.
 

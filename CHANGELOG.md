@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- A narrower operator-only permission, `jobs:recover` (Oathweave `embermend:jobs:recover`), for reconciling an unknown job: `POST /api/v1/jobs/{id}/reconcile` and the observation it queues now accept it as well as `recover`. It allows only observing the original work: it cannot authorize or dispatch a recovery action and does not release an unreserved provider operation, which still need `recover`. Like `approve`, `policy`, `exception` and `recover`, a coordinator or integration grant carrying it is refused at sign-in (`NON_OPERATOR_AUTHORITY_ESCALATION`). Covered by unit and PostgreSQL integration tests.
+- Ardent plugin tool `embermend_job_reconcile`, which asks Embermend to reconcile an unknown job and returns the observation job's ID. It needs an operator credential (an operator's `EMBERMEND_TOKEN`); with the coordinator's OAuth client credentials it refuses before sending anything, with code `OPERATOR_RECOVERY_REQUIRED` and effect `none`.
+
 ### Changed
 
 - `npm run verify` (and so CI) fails when a document names a version that is no longer current
@@ -13,6 +18,13 @@
   and the suite setup guide link follows the Hive repository instead of the 3.14.3 tag.
 - CI checks that every workflow uses actions by commit SHA with a version comment (the HiveCommon
   `hive-devtools` Actions pin check); the required `Verify` check now includes it.
+- The reconcile route refuses a coordinator or integration with `OPERATOR_AUTHORITY_REQUIRED` (403) before checking its permissions; it used to answer `SCOPE_OR_PERMISSION_DENIED` (also 403). Operators are unaffected.
+
+### Upgrade notes
+
+- Nothing to do: operators holding `recover` reconcile jobs exactly as before. To let someone reconcile jobs without `recover`, give their Oathweave role `embermend:jobs:recover` (Oathweave roles mode) or add `jobs:recover` to their operator grant, and list it in the browser client's policy if they should use it from HiveXUI.
+- No migration. Rolling back: an earlier release refuses a grants file that names `jobs:recover` (unknown permission), so remove it from the grants before running an earlier image. Oathweave roles carrying `embermend:jobs:recover` are simply ignored by earlier releases.
+
 
 ### Fixed
 

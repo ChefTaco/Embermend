@@ -53,7 +53,7 @@ rollout require the allowlisted configuration and service, not repository comman
    acknowledgement, same-boot restart, changed identity, ambiguous clocks and
    early/late boots stay unknown. Observation never schedules another reboot.
 5. If the original campaign job became unknown, an operator with read, evidence
-   and recovery access can request `/api/v1/jobs/{id}/reconcile`. The separate
+   and `jobs:recover` (or `recover`) can request `/api/v1/jobs/{id}/reconcile`. The separate
    observation job has its own deadline. It cannot renew the old authorization,
    clear cancellation, resume a campaign or start a missing action.
 6. Independently assess current inventory, activation requirements and consumer

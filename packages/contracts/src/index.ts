@@ -15,8 +15,15 @@ export const timestamp = z.iso.datetime({ offset: true });
 export const jsonObject = z.record(z.string(), z.json());
 export const scopeSchema = z.object({ installationId: id, applicationIds: z.array(id).max(1000), targetIds: z.array(id).max(1000) }).strict();
 export type Scope = z.infer<typeof scopeSchema>;
-export const permissions = ['read', 'evidence', 'evidence-restricted', 'assess', 'prepare', 'propose', 'publish-explanation', 'execute', 'approve', 'policy', 'repository-write', 'merge', 'artifact-publish', 'deploy', 'exception', 'recover', 'ingest', 'audit:read'] as const;
+export const permissions = ['read', 'evidence', 'evidence-restricted', 'assess', 'prepare', 'propose', 'publish-explanation', 'execute', 'approve', 'policy', 'repository-write', 'merge', 'artifact-publish', 'deploy', 'exception', 'recover', 'jobs:recover', 'ingest', 'audit:read'] as const;
 export type Permission = (typeof permissions)[number];
+/**
+ * Permissions only an operator may hold: a coordinator or integration grant carrying one is
+ * refused. `jobs:recover` lets an operator ask Embermend to observe an unknown job's original
+ * work (reconciliation) without the wider `recover`, which also authorizes recovery actions and
+ * releases unreserved provider operations; `recover` still implies it.
+ */
+export const operatorOnlyPermissions: readonly Permission[] = ['approve', 'policy', 'exception', 'recover', 'jobs:recover'];
 export interface Actor { id: string; kind: 'operator' | 'coordinator' | 'integration'; permissions: ReadonlySet<Permission>; scope: Scope }
 export const coverageSchema = z.object({
   status: z.enum(['complete', 'partial', 'unsupported', 'stale', 'failed', 'canceled']),

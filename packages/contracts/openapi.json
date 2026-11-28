@@ -8052,6 +8052,7 @@
                           "deploy",
                           "exception",
                           "recover",
+                          "jobs:recover",
                           "ingest",
                           "audit:read"
                         ]

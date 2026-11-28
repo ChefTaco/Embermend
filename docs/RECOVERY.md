@@ -10,8 +10,12 @@ identity. Completed target results remain in the ledger when later targets fail.
 Lease expiry quarantines the job as `unknown`; it never makes it eligible for
 another dispatch. Workers cannot persist progress after losing their lease.
 
-`POST /api/v1/jobs/{id}/reconcile` requires scoped read, evidence and recovery
-permissions. It returns a separate observation job ID. The original job remains
+`POST /api/v1/jobs/{id}/reconcile` requires operator kind and scoped read,
+evidence and either `jobs:recover` or `recover`. `jobs:recover` allows only this
+observation: it cannot authorize or dispatch a recovery action, and it does not
+release an unreserved provider operation, which still needs `recover`. A coordinator
+or integration is refused with `OPERATOR_AUTHORITY_REQUIRED`, and a grant giving one
+either permission is refused at sign-in. It returns a separate observation job ID. The original job remains
 available at its original ID. Concurrent requests share an active observation
 job; a later explicit request can create another bounded observation attempt.
 Its five-minute deadline does not extend the original execution deadline.

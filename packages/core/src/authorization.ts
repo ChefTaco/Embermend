@@ -1,11 +1,20 @@
 import { z } from 'zod';
-import { scanRequestSchema, sourceRequestSchema, preparationSchema, type Actor, type Scope, type Permission, type Plan, type Action, type Policy, type Entity } from '@hivemagnus/embermend-contracts';
+import { scanRequestSchema, sourceRequestSchema, preparationSchema, operatorOnlyPermissions, type Actor, type Scope, type Permission, type Plan, type Action, type Policy, type Entity } from '@hivemagnus/embermend-contracts';
 import { within } from '@hivemagnus/embermend-store';
 
 export class DomainError extends Error { constructor(public readonly code: string, public readonly status = 409) { super(code); } }
 export function requirePermission(actor: Actor, permission: Permission, scope: Scope): void {
   if (!actor.permissions.has(permission) || !within(actor.scope, scope)) throw new DomainError('SCOPE_OR_PERMISSION_DENIED', 403);
-  if (['approve', 'policy', 'exception', 'recover'].includes(permission) && actor.kind !== 'operator') throw new DomainError('OPERATOR_AUTHORITY_REQUIRED', 403);
+  if (operatorOnlyPermissions.includes(permission) && actor.kind !== 'operator') throw new DomainError('OPERATOR_AUTHORITY_REQUIRED', 403);
+}
+/**
+ * Reconciling an unknown job (observing its original work, never replaying it) is operator
+ * work: `jobs:recover`, or the wider `recover` that implies it. A coordinator or integration is
+ * refused with `OPERATOR_AUTHORITY_REQUIRED` whatever it holds.
+ */
+export function requireJobRecovery(actor: Actor, scope: Scope): void {
+  if (actor.kind !== 'operator') throw new DomainError('OPERATOR_AUTHORITY_REQUIRED', 403);
+  requirePermission(actor, actor.permissions.has('recover') ? 'recover' : 'jobs:recover', scope);
 }
 export function requireActionPermission(actor: Actor, action: Action, scope: Scope): void {
   const permission: Permission = action.class === 'repository-write' ? 'repository-write' : action.class === 'merge' ? 'merge' : action.class === 'artifact-publish' ? 'artifact-publish' : action.class === 'deploy' ? 'deploy' : action.class === 'recovery' ? 'recover' : action.class === 'exception' ? 'exception' : action.class === 'prepare' || action.class === 'build' ? 'prepare' : action.class === 'assess' ? 'assess' : 'execute';

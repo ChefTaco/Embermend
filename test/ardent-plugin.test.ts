@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ArdentRuntime, ConfigSchema } from '@hivemagnus/ardent';
-import plugin from '../packages/ardent-plugin/src/index.js';
+import plugin, { OPERATOR_RECOVERY_REQUIRED } from '../packages/ardent-plugin/src/index.js';
 
 test('the actual Ardent runtime preserves ingress prefixes and limits its OAuth request', async t => {
   const calls: { url: string; body: string | undefined; authorization: string | null }[] = [];
@@ -69,4 +69,41 @@ test('Ardent tools carry Embermend error codes and read recommendations, readine
     const vulnerabilities = await runtime.tools.call('embermend_assess_vulnerabilities', { id: 'fixture-vulnerabilities', scope: { installationId: 'fixture-installation', applicationIds: [], targetIds: ['fixture-node'] }, targetId: 'fixture-node', kind: 'ubuntu', imageRef: null, deadline: new Date(Date.now() + 600000).toISOString() }, 'direct', AbortSignal.timeout(5000));
     assert.deepEqual(vulnerabilities, { ok: true, value: { jobId: 'fixture-vulnerability-job' } }); assert.equal(calls.at(-1)?.url, 'https://suite.example.com/api/v1/vulnerability-assessments');
   } finally { runtime.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('job reconciliation is operator work: a coordinator credential is refused locally, an operator token reaches the product', async t => {
+  const calls: { url: string; method: string; authorization: string | null }[] = [];
+  let answer: () => Response = () => Response.json({ jobId: 'fixture-observation-job' }, { status: 202 });
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = String(input); if (url.endsWith('/oauth/token')) return Response.json({ access_token: 'fixture-resource', expires_in: 300, token_type: 'Bearer' });
+    calls.push({ url, method: init?.method ?? 'GET', authorization: new Headers(init?.headers).get('authorization') }); return answer();
+  });
+  const config = ConfigSchema.parse({ schema_version: 1, profile: 'fixture', name: 'Fixture', timezone: 'UTC', execution: { backend: 'llamacpp', max_model_steps: 2, max_tool_calls: 2, max_parallel_tools: 1, deadline_seconds: 30, max_delegation_depth: 0 }, providers: { llamacpp: { base_url: 'https://model.example.com/v1', model: 'fixture-model', api_key_env: 'FIXTURE_MODEL_KEY', request_timeout_seconds: 30 }, codex: { command: 'codex', model: 'fixture-model', approval_policy: 'never', sandbox: 'read-only' } } });
+  const withRuntime = async (env: Record<string, string>, run: (runtime: ArdentRuntime) => Promise<void>) => {
+    const dir = await mkdtemp(join(tmpdir(), 'embermend-ardent-')); const runtime = new ArdentRuntime(dir, config, {});
+    try { await runtime.usePlugins([plugin], env); await run(runtime); } finally { runtime.close(); await rm(dir, { recursive: true, force: true }); }
+  };
+  const coordinatorEnv = { EMBERMEND_URL: 'https://suite.example.com', EMBERMEND_OAUTH_TOKEN_URL: 'https://identity.example.com/oauth/token', EMBERMEND_OAUTH_CLIENT_ID: 'fixture-coordinator', EMBERMEND_OAUTH_CLIENT_SECRET: 'fixture-client-credential' };
+  await withRuntime(coordinatorEnv, async runtime => {
+    assert.ok(runtime.tools.list('direct').some(tool => tool.name === 'embermend_job_reconcile'));
+    const refused = await runtime.tools.call('embermend_job_reconcile', { jobId: 'fixture-job' }, 'direct', AbortSignal.timeout(5000));
+    assert.deepEqual(refused.ok ? null : { code: refused.code, effect: refused.effect }, { code: OPERATOR_RECOVERY_REQUIRED, effect: 'none' });
+    assert.ok(!refused.ok && refused.message.includes('embermend:jobs:recover'));
+    assert.equal(calls.length, 0, 'nothing is sent with a coordinator credential');
+  });
+  // A service credential can never hold a recovery scope, so asking for one is a configuration error.
+  for (const scope of ['embermend:read embermend:jobs:recover', 'embermend:read embermend:recover']) {
+    const dir = await mkdtemp(join(tmpdir(), 'embermend-ardent-')); const runtime = new ArdentRuntime(dir, config, {});
+    try { await assert.rejects(runtime.usePlugins([plugin], { ...coordinatorEnv, EMBERMEND_OAUTH_SCOPE: scope })); } finally { runtime.close(); await rm(dir, { recursive: true, force: true }); }
+  }
+  await withRuntime({ EMBERMEND_URL: 'https://suite.example.com/api/embermend', EMBERMEND_TOKEN: 'fixture-operator-resource' }, async runtime => {
+    assert.deepEqual(await runtime.tools.call('embermend_job_reconcile', { jobId: 'fixture/job' }, 'direct', AbortSignal.timeout(5000)), { ok: true, value: { jobId: 'fixture-observation-job' } });
+    assert.deepEqual(calls.at(-1), { url: 'https://suite.example.com/api/embermend/api/v1/jobs/fixture%2Fjob/reconcile', method: 'POST', authorization: 'Bearer fixture-operator-resource' });
+    // A token without the permission is refused by Embermend, whose code is passed on.
+    for (const code of ['OPERATOR_AUTHORITY_REQUIRED', 'SCOPE_OR_PERMISSION_DENIED', 'JOB_RECONCILIATION_NOT_ELIGIBLE']) {
+      answer = () => Response.json({ error: code }, { status: code === 'JOB_RECONCILIATION_NOT_ELIGIBLE' ? 409 : 403 });
+      const result = await runtime.tools.call('embermend_job_reconcile', { jobId: 'fixture-job' }, 'direct', AbortSignal.timeout(5000));
+      assert.ok(!result.ok && result.code === code, code);
+    }
+  });
 });

@@ -429,6 +429,15 @@ test('PostgreSQL-backed security and execution invariants', async t => {
     await assert.rejects(service.reconcileJob(observer, id), /NOT_ELIGIBLE/);
     const rows = await db.evidence.findMany({ where: { subjectId: 'fixture-node' } }); assert.equal(rows.length, 2);
   });
+  await t.test('an operator holding only jobs:recover reconciles an unknown job; coordinators and operators without it are refused', async () => {
+    const { service, magnus, id } = await interruptedAssessment();
+    await assert.rejects(service.reconcileJob({ ...coordinator, permissions: new Set([...coordinator.permissions, 'evidence', 'jobs:recover']) }, id), /OPERATOR_AUTHORITY_REQUIRED/);
+    await assert.rejects(service.reconcileJob({ ...operator, id: 'fixture-reader', permissions: new Set(['read', 'evidence'] as const) }, id), /SCOPE_OR_PERMISSION_DENIED/);
+    const observer = { ...operator, id: 'fixture-job-recoverer', permissions: new Set(['read', 'evidence', 'jobs:recover'] as const) };
+    const observationId = await service.reconcileJob(observer, id); await tick(service, 'fixture-jobs-recover-observer', AbortSignal.timeout(5000));
+    assert.equal((await service.job(operator, id)).status, 'completed'); assert.equal((await service.job(observer, observationId)).status, 'completed');
+    assert.equal(magnus.requests.length, 1, 'observation never dispatches again');
+  });
   await t.test('post-ingestion result commit failure reuses the retained terminal inventory without rewriting evidence', async child => {
     const { service, magnus } = await reset();
     await service.profile(operator, { id: 'fixture-result-cut', version: '1', platform: 'ubuntu-24.04', rules: [{ id: 'fixture-rule', explanation: 'Retain the original inventory evidence', capability: 'inventory.v1', field: 'exitCode', expected: 1, actionVersion: null }] });

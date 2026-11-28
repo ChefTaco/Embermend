@@ -1,4 +1,4 @@
-import { definePlugin } from '@hivemagnus/ardent';
+import { definePlugin, ProvenNoEffectError } from '@hivemagnus/ardent';
 import { z } from 'zod';
 import { planSchema, readinessSchema, recommendationSchema, vulnerabilityAssessmentSchema, scanRequestSchema, assessmentRequestSchema, findingSchema, occurrenceSchema, jobSchema, preparationSchema, sourceRequestSchema, entitySchema, evidenceSchema, policySchema, buildSchema, buildObservationRequestSchema, exceptionSchema, campaignReportSchema } from '@hivemagnus/embermend-contracts';
 import { endpoint, responseJson, ResourceTokenProvider, withoutTrailingSlashes } from '@hivemagnus/embermend-integrations';
@@ -18,6 +18,12 @@ export class EmbermendRequestError extends Error {
     return new EmbermendRequestError(response.status, code);
   }
 }
+/**
+ * Reconciling an unknown job needs an operator's `embermend:jobs:recover` (or the wider
+ * `embermend:recover`). A client-credentials token is always a service principal, which
+ * Embermend never lets hold either, so the plugin refuses before sending anything.
+ */
+export const OPERATOR_RECOVERY_REQUIRED = 'OPERATOR_RECOVERY_REQUIRED';
 const recommendationsPage = z.object({ data: z.array(recommendationSchema), nextCursor: z.string().nullable() }).strict();
 
 export default definePlugin({
@@ -62,6 +68,10 @@ export default definePlugin({
     ctx.tools.register(ctx.defineTool({ name: 'embermend_recommendations', description: 'Read scoped recommendations newest change first: each exact plan revision with its status, publications, campaign jobs and executions, so the coordinator can see what is proposed, explained, authorized, running or blocked. Pass nextCursor back as after for the next page.', input: z.object({ limit: z.number().int().min(1).max(200).default(20), after: z.string().regex(/^[A-Za-z0-9._~:-]{1,512}$/).optional() }).strict(), output: z.object({ recommendations: z.array(recommendationSchema), nextCursor: z.string().nullable() }).strict(), effect: 'read', contexts: ['direct', 'peer', 'scheduled'], timeoutMs: 15000, handler: async (input, signal) => { const page = recommendationsPage.parse(await call(`/api/v1/recommendations?${new URLSearchParams({ limit: String(input.limit), ...(input.after ? { after: input.after } : {}) }).toString()}`, 'GET', signal)); return { recommendations: page.data, nextCursor: page.nextCursor }; } }));
     ctx.tools.register(ctx.defineTool({ name: 'embermend_readiness', description: 'Read whether managed assessment and dispatch can run now, how many enrolled targets are fresh, and the blockers when they cannot. Readiness is not authorization.', input: z.object({}).strict(), output: readinessSchema, effect: 'read', contexts: ['direct', 'peer', 'scheduled'], timeoutMs: 15000, handler: async (_input, signal) => readinessSchema.parse(await call('/api/v1/readiness', 'GET', signal)) }));
     ctx.tools.register(ctx.defineTool({ name: 'embermend_assess_vulnerabilities', description: 'Request a bounded Ubuntu OVAL or container image vulnerability assessment of one eligible Magnus-managed target. Failed or unsupported coverage is never clean.', input: vulnerabilityAssessmentSchema, output: z.object({ jobId: z.string() }), effect: 'external-write', contexts: ['direct', 'peer', 'scheduled'], timeoutMs: 15000, handler: async (input, signal) => z.object({ jobId: z.string() }).parse(await call('/api/v1/vulnerability-assessments', 'POST', signal, input)) }));
+    ctx.tools.register(ctx.defineTool({ name: 'embermend_job_reconcile', description: 'Ask Embermend to observe the original work of a job whose outcome is unknown and record what actually happened. This never replays, retries or requeues the work. It needs an operator credential holding embermend:jobs:recover; a coordinator service credential is refused (OPERATOR_RECOVERY_REQUIRED), so ask an operator to reconcile the job instead.', input: z.object({ jobId: z.string().min(1).max(200) }).strict(), output: z.object({ jobId: z.string() }).strict(), effect: 'external-write', contexts: ['direct', 'peer', 'scheduled'], timeoutMs: 15000, handler: async (input, signal) => {
+      if (oauth) throw new ProvenNoEffectError(`${OPERATOR_RECOVERY_REQUIRED}: reconciling a job needs an operator holding embermend:jobs:recover; this coordinator's service credential cannot hold it. Nothing was sent.`, OPERATOR_RECOVERY_REQUIRED);
+      return z.object({ jobId: z.string() }).strict().parse(await call(`/api/v1/jobs/${encodeURIComponent(input.jobId)}/reconcile`, 'POST', signal, {}));
+    } }));
     ctx.tools.register(ctx.defineTool({ name: 'embermend_job_cancel', description: 'Ask Embermend to cancel a queued or running job. Work not yet admitted is canceled; work that may have started becomes unknown and must be reconciled by an operator, never replayed.', input: z.object({ jobId: z.string().min(1).max(200) }).strict(), output: z.object({ cancellationRequested: z.literal(true) }).strict(), effect: 'external-write', contexts: ['direct', 'peer', 'scheduled'], timeoutMs: 15000, handler: async (input, signal) => z.object({ cancellationRequested: z.literal(true) }).strict().parse(await call(`/api/v1/jobs/${encodeURIComponent(input.jobId)}/cancel`, 'POST', signal, {})) }));
   },
 });
