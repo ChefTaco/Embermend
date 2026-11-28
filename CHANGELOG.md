@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `npm run verify` (and so CI) fails when a document names a version that is no longer current
+  (`npm run check:doc-versions`): Embermend image tags, the Ardent release the plugin pins, the
+  Magnus minimum written into `compatibility.json`, links into a Hive suite release, and
+  "Hive X.Y.Z pins …" claims, which name no version because the signed suite release manifest is
+  their only source. `CHANGELOG.md` is exempt.
+- The README and implementation status no longer claim that Hive 3.14.3 pins Embermend 0.3.4,
+  and the suite setup guide link follows the Hive repository instead of the 3.14.3 tag.
+- CI checks that every workflow uses actions by commit SHA with a version comment (the HiveCommon
+  `hive-devtools` Actions pin check); the required `Verify` check now includes it.
+
 ## [0.6.1] - 2026-11-26
 
 Fixes npm publication in the release workflow; the first release whose packages the workflow publishes to npm. Runtime code is unchanged from 0.6.0.

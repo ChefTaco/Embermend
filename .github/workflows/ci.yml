@@ -30,10 +30,10 @@ jobs:
     env:
       DATABASE_URL: postgresql://embermend:fixture-ci-password-only@127.0.0.1:5432/embermend_test
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node }}
           cache: npm
@@ -45,14 +45,20 @@ jobs:
       - run: npm run db:migrate
       - run: npm run test:integration
 
+  # Fails when a workflow uses an action or image by a movable tag instead of a SHA or digest.
+  action-pins:
+    uses: ChefTaco/HiveCommon/.github/workflows/reusable-action-pins.yml@58c9e3434c88fe92e4c52b6017b07206f945e1fb # hive-devtools-v0.1.0
+    with:
+      devtools-ref: 58c9e3434c88fe92e4c52b6017b07206f945e1fb
+
   # The required "Verify" check: passes only when every Node line passed.
   verify:
     name: Verify
     runs-on: ubuntu-24.04
-    needs: verify-node
+    needs: [verify-node, action-pins]
     if: always()
     steps:
-      - run: test "${{ needs.verify-node.result }}" = success
+      - run: test "${{ needs.verify-node.result }}" = success && test "${{ needs.action-pins.result }}" = success
 
   images:
     name: Images
@@ -60,10 +66,10 @@ jobs:
     timeout-minutes: 20
     needs: verify
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.22.3
       - name: Validate the local development Compose file

@@ -14,10 +14,10 @@ jobs:
     needs: gates
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.22.3
       - name: Require the exact package version tag
@@ -29,7 +29,7 @@ jobs:
           for workspace in contracts integrations ardent-plugin; do
             npm pack --workspace "@hivemagnus/embermend-$workspace" --ignore-scripts --pack-destination release-assets
           done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-packages
           path: release-assets/*.tgz
@@ -52,17 +52,17 @@ jobs:
     env:
       IMAGE: ghcr.io/cheftaco/embermend${{ matrix.target == 'scanner' && '-scanner' || '' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.22.3
       - name: Require the exact package version tag
         run: node --input-type=module -e "import fs from 'node:fs'; const v=JSON.parse(fs.readFileSync('package.json')).version; if (!/^\d+\.\d+\.\d+$/.test(v) || process.env.GITHUB_REF_NAME !== 'v'+v) throw new Error('Exact release version tag required');"
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build the native candidate
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           target: ${{ matrix.target }}
@@ -92,20 +92,20 @@ jobs:
             aquasec/trivy@sha256:be1190afcb28352bfddc4ddeb71470835d16462af68d310f9f4bca710961a41e image \
             --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 \
             --format json --output /reports/security.json "$CANDIDATE"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: image-security-${{ matrix.target }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/image-security
           if-no-files-found: ignore
-      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Publish the exact candidate with SBOM and provenance
         id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           target: ${{ matrix.target }}
@@ -130,7 +130,7 @@ jobs:
           docker buildx imagetools inspect "$IMAGE@$platform" --raw | jq -e --arg expected "$expected" '.config.digest==$expected'
           mkdir digests
           printf '%s\n' "$DIGEST" > "digests/$TARGET-$ARCH"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-digest-${{ matrix.target }}-${{ matrix.arch }}
           path: digests/*
@@ -144,18 +144,18 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
-      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: image-digest-*
           path: digests
           merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-packages
           path: release-assets
@@ -179,12 +179,12 @@ jobs:
             printf '%s=%s\n' "$target" "$digest" >> "$GITHUB_OUTPUT"
             printf '%s@%s\n' "$image" "$digest" >> release-assets/images.txt
           done
-      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
         with:
           subject-name: ghcr.io/cheftaco/embermend
           subject-digest: ${{ steps.manifest.outputs.runtime }}
           push-to-registry: true
-      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
         with:
           subject-name: ghcr.io/cheftaco/embermend-scanner
           subject-digest: ${{ steps.manifest.outputs.scanner }}
@@ -196,7 +196,7 @@ jobs:
         run: |
           node --input-type=module -e 'import fs from "node:fs"; fs.writeFileSync("release-assets/compatibility.json",JSON.stringify({schema:1,product:"embermend",version:process.env.GITHUB_REF_NAME.slice(1),sourceRevision:process.env.GITHUB_SHA,protocol:1,magnus:{minimumVersion:"2.5.0",embermendProtocol:1},operatorSurface:"hivexui",storage:"postgresql",apiWorker:{image:"ghcr.io/cheftaco/embermend@"+process.env.RUNTIME_DIGEST,commands:["api","worker"],sameImage:true},scanner:{image:"ghcr.io/cheftaco/embermend-scanner@"+process.env.SCANNER_DIGEST,protocol:1},platforms:["linux/amd64","linux/arm64"]},null,2)+"\n");'
           (cd release-assets && sha256sum ./*.tgz compatibility.json images.txt > SHA256SUMS)
-      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
         with:
           subject-path: release-assets/*
       - name: Publish the release assets
@@ -216,21 +216,21 @@ jobs:
       actions: read # read environment protection before any publication
       id-token: write # trusted publishing and provenance
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Require protected publication environment
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/check-publish-environment.mjs
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.22.3
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
       - name: Check npm supports provenance and trusted publishing
         run: node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); if (a<11||(a===11&&(b<5||(b===5&&c<1)))) { console.error("npm >= 11.5.1 is required"); process.exit(1) }' "$(npm --version)"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-packages
           path: release-assets
