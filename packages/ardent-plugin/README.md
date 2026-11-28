@@ -31,7 +31,8 @@ codes are passed on, never response text. A 401 drops the cached resource token.
 `embermend_job_reconcile` asks Embermend to observe the original work of a job whose outcome
 is `unknown` (it never replays it) and returns the observation job's ID. That needs an
 operator holding `embermend:jobs:recover` (or the wider `embermend:recover`), so it works only
-with an operator's short-lived `EMBERMEND_TOKEN`. With the OAuth client-credentials provider,
+with an operator's short-lived `EMBERMEND_TOKEN`, and only in a `direct` task: it is not
+offered to peer agents or scheduled runs, so they cannot act under the operator's identity. With the OAuth client-credentials provider,
 which is always a service principal that Embermend never lets hold either permission, the
 tool refuses before sending anything (`OPERATOR_RECOVERY_REQUIRED`, effect `none`): ask an
 operator to reconcile the job. An operator token without the permission is refused by

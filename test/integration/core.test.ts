@@ -89,6 +89,18 @@ test('PostgreSQL-backed security and execution invariants', async t => {
     const held = await db.execution.findFirstOrThrow(); assert.equal(held.state, 'unknown');
     const restarted = new Embermend(db, magnus); const reconciled = await restarted.dispatch(coordinator, 'fixture-plan', 'fixture-action'); assert.equal(reconciled.state, 'completed'); assert.equal(magnus.requests.length, 1); assert.equal(reconciled.operationId, held.id);
   });
+  await t.test('repeated observation of an unchanged unknown effect is audited once', async () => {
+    const { service, magnus } = await reset(); await service.propose(coordinator, plan()); await service.publish(coordinator, plan().id, 1); await service.policy(operator, policy()); await service.authorizePolicy(coordinator, plan().id, 'fixture-policy'); magnus.loseReply = true;
+    await assert.rejects(service.dispatch(coordinator, plan().id, 'fixture-action'), /UNKNOWN_EXECUTION/);
+    const execution = await db.execution.findFirstOrThrow(); const completed = magnus.receipts.get(execution.id); assert.ok(completed);
+    let state: 'unknown' | 'completed' = 'unknown';
+    magnus.receipt = async () => state === 'unknown' ? { ...completed, state: 'unknown', ownershipReleased: false, result: {}, observedAt: now() } : completed;
+    for (let attempt = 0; attempt < 3; attempt++) assert.equal((await service.reconcile(operator, execution.id)).state, 'unknown');
+    const rows = () => db.audit.findMany({ where: { operation: 'execution.reconciled', subjectId: execution.id } });
+    assert.equal((await rows()).length, 1);
+    state = 'completed'; assert.equal((await service.reconcile(operator, execution.id)).state, 'completed');
+    assert.deepEqual((await rows()).map(row => z.object({ state: z.string() }).passthrough().parse(row.details).state).sort(), ['completed', 'unknown']);
+  });
   await t.test('an older concurrent native observation cannot overwrite completed ownership release', async () => {
     const { service, magnus } = await reset(); await service.propose(coordinator, plan()); await service.publish(coordinator, plan().id, 1); await service.policy(operator, policy()); await service.authorizePolicy(coordinator, plan().id, 'fixture-policy'); magnus.loseReply = true;
     await assert.rejects(service.dispatch(coordinator, plan().id, 'fixture-action'), /UNKNOWN_EXECUTION/);

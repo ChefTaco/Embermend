@@ -86,6 +86,9 @@ test('job reconciliation is operator work: a coordinator credential is refused l
   const coordinatorEnv = { EMBERMEND_URL: 'https://suite.example.com', EMBERMEND_OAUTH_TOKEN_URL: 'https://identity.example.com/oauth/token', EMBERMEND_OAUTH_CLIENT_ID: 'fixture-coordinator', EMBERMEND_OAUTH_CLIENT_SECRET: 'fixture-client-credential' };
   await withRuntime(coordinatorEnv, async runtime => {
     assert.ok(runtime.tools.list('direct').some(tool => tool.name === 'embermend_job_reconcile'));
+    // Peer agents and scheduled runs never get it, so they cannot act under an operator's token.
+    for (const context of ['peer', 'scheduled'] as const) assert.ok(runtime.tools.list(context).every(tool => tool.name !== 'embermend_job_reconcile'), context);
+    assert.ok(runtime.tools.list('peer').some(tool => tool.name === 'embermend_job_cancel'));
     const refused = await runtime.tools.call('embermend_job_reconcile', { jobId: 'fixture-job' }, 'direct', AbortSignal.timeout(5000));
     assert.deepEqual(refused.ok ? null : { code: refused.code, effect: refused.effect }, { code: OPERATOR_RECOVERY_REQUIRED, effect: 'none' });
     assert.ok(!refused.ok && refused.message.includes('embermend:jobs:recover'));

@@ -427,7 +427,11 @@ export class Embermend {
         if (facts(receipt) !== facts(prior)) throw new DomainError('EXECUTION_TERMINAL_RECEIPT_CONFLICT');
         return prior;
       }
-      await tx.execution.update({ where: { id: operationId }, data: { state: receipt.state, receipt: json(receipt) } }); await audit(tx, actor, 'execution.reconciled', operationId, { state: receipt.state, ownershipReleased: receipt.ownershipReleased }); return receipt;
+      await tx.execution.update({ where: { id: operationId }, data: { state: receipt.state, receipt: json(receipt) } });
+      // Audited only when the observed state or ownership changes: an unknown effect is observed
+      // again every second by a campaign, and repeated rows would flood the audit export.
+      if (!prior || prior.state !== receipt.state || prior.ownershipReleased !== receipt.ownershipReleased) await audit(tx, actor, 'execution.reconciled', operationId, { state: receipt.state, ownershipReleased: receipt.ownershipReleased });
+      return receipt;
     });
   }
   async verify(actor: Actor, input: unknown): Promise<string> {
