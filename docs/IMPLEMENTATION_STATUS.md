@@ -71,8 +71,8 @@ namespace without published ports or fleet/provider access. Guest disks and
 external provider/CLI sign-ins are outside that controller backup scope.
 
 Embermend 0.6.1 and its minimum prerequisites (Oathweave 2.2.0, Magnus 2.5.0 and HiveXUI
-0.3.0) are published; signed Hive 3.14.3 pins Embermend 0.3.4 with Oathweave 2.3.3,
-Magnus 3.3.6 and HiveXUI 0.12.0. Hive offers
+0.3.0) are published. The current signed Hive suite release manifest names the Embermend,
+Oathweave, Magnus and HiveXUI versions it pins. Hive offers
 Embermend as an explicit optional selection with required Magnus 2.5 bridge
 admission, initialization, identity, ingress, Registry and shared API/worker image
 contracts. Candidate builds include its isolated scanner. Existing signed release

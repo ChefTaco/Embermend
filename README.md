@@ -16,17 +16,18 @@ There is no standalone host-management mode or direct SSH execution path.
 
 ## Install
 
-Use signed Hive 3.2.2 or a later compatible combination with Magnus 2.5.0 or newer
-and its explicit Embermend bridge; Hive 3.14.3 pins Embermend 0.3.4 with Magnus 3.3.6 and HiveXUI 0.12.0.
-In guided setup, opt into Embermend after selecting Magnus or configuring an existing
-external Magnus. The default is off.
+Use a signed Hive suite release (3.2.2 or later) with Magnus 2.5.0 or newer and its
+explicit Embermend bridge. Embermend is an optional component of the suite; the current
+signed suite release manifest names the Embermend, Magnus and HiveXUI versions it pins, so
+this README does not repeat them. In guided setup, opt into Embermend after selecting
+Magnus or configuring an existing external Magnus. The default is off.
 
 ```sh
 git clone https://github.com/ChefTaco/hive.git && cd hive
 ./hive.sh --release latest
 ```
 
-Follow the [suite setup guide](https://github.com/ChefTaco/hive/blob/v3.14.3/deployment/EMBERMEND.md)
+Follow the [suite setup guide](https://github.com/ChefTaco/hive/blob/HEAD/deployment/EMBERMEND.md)
 and [scoped operations guide](docs/OPERATIONS.md). Existing installations use their
 own reviewed configuration, verified backup and restore rehearsal. Initial access
 needs only `read`, `evidence` and `assess` on exact authorized targets.

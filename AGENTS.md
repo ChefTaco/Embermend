@@ -27,7 +27,7 @@ when present, but never copy it into tracked content. Never bypass hooks.
 ```bash
 npm ci --ignore-scripts && npm run hooks:install
 bash scripts/install-gitleaks.sh
-npm run verify   # db:generate, build, artifact scan, typecheck, tests, OpenAPI, packages, strict, privacy
+npm run verify   # db:generate, build, artifact scan, typecheck, tests, OpenAPI, document versions, packages, strict, privacy
 ```
 
 `npm run openapi:write` after an intentional contract or route change.
