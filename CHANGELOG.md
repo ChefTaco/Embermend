@@ -14,6 +14,26 @@
 - CI checks that every workflow uses actions by commit SHA with a version comment (the HiveCommon
   `hive-devtools` Actions pin check); the required `Verify` check now includes it.
 
+### Fixed
+
+- The private-data check (`scripts/check-private-data.sh`) fails closed. A commit-message input
+  large enough to fill a pipe, such as a new branch's whole history at pre-push, passed even when
+  it named a private term: `grep -q` exited early and the resulting SIGPIPE read as "no match". An
+  unreadable denylist, message file or staged file, or an invalid pattern, now stops the check
+  (exit 2) instead of passing.
+- The pre-push hook checks outgoing commits only: a new branch is compared with the push target's
+  remote-tracking branches, so a commit that removes an already-published term can be pushed
+  without bypassing the hooks. Outgoing patches are reviewed by their added lines only.
+- The private-data check also checks commit-message lines that start with `#` (git keeps them with
+  `-m`), lists files NUL-separated so non-ASCII names are checked, validates each `.private-terms`
+  line as a pattern of its own, strips carriage returns from it, exits 2 when it is a directory or
+  a dangling link, and reports an unreadable file without its name. The pre-push hook counts only
+  the push target's tracking branches as published; a push to a URL rather than a configured
+  remote checks the whole history. Its patch review reads plain text (`--no-color --text`), so
+  color settings and `-diff` attributes no longer hide added lines.
+- `scripts/privacy-fail-closed.test.sh` (run in CI) covers 50 MB messages, 3000-commit pushes and
+  a removal-only push with a test-only term. Repository tooling only; nothing to do when upgrading.
+
 ## [0.6.1] - 2026-11-26
 
 Fixes npm publication in the release workflow; the first release whose packages the workflow publishes to npm. Runtime code is unchanged from 0.6.0.

@@ -5,14 +5,33 @@ temporary="$(mktemp -d)"
 trap 'rm -rf "$temporary"' EXIT
 cat > "$temporary/refs"
 bash scripts/check-private-data.sh
+# Outgoing commits only. A new branch is compared with the tracking branches of the remote
+# being pushed to, so history already published there is not re-read: one old match would
+# otherwise block every new branch, including the one that removes it. Other remotes' refs
+# (which may be stale) never count, and a push to a URL rather than a configured remote checks
+# the whole history.
+published=()
+if [[ -n "${1:-}" ]] && git remote get-url "$1" >/dev/null 2>&1; then
+  remote_glob="${1//\\/\\\\}"
+  remote_glob="${remote_glob//\*/\\*}"
+  remote_glob="${remote_glob//\?/\\?}"
+  remote_glob="${remote_glob//\[/\\[}"
+  published=(--not --remotes="$remote_glob")
+fi
 while read -r local_ref local_sha remote_ref remote_sha; do
   [[ -n "$local_ref" && -n "$remote_ref" && "$local_sha" =~ ^[0-9a-f]{40,64}$ && "$remote_sha" =~ ^[0-9a-f]{40,64}$ ]] || exit 2
   [[ "$local_sha" =~ ^0+$ ]] && continue
-  range="$local_sha"
-  if [[ ! "$remote_sha" =~ ^0+$ ]] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then range="$remote_sha..$local_sha"; fi
-  # Review outgoing messages and patches as well as the current tracked tree.
-  # Keep private content off the terminal and never invoke external diff tools.
-  git log --no-ext-diff --no-textconv --format=%B --patch "$range" > "$temporary/history"
+  range=("$local_sha" ${published[@]+"${published[@]}"})
+  if [[ ! "$remote_sha" =~ ^0+$ ]] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then range=("$remote_sha..$local_sha"); fi
+  # Review outgoing messages and added lines as well as the current tracked tree. Removed
+  # lines are not outgoing content, so a commit that deletes a leaked term can be pushed.
+  # Keep private content off the terminal and never invoke external diff tools. Plain text
+  # only: color codes (color.ui=always) or "Binary files differ" (-diff, NUL bytes) would hide
+  # added lines from the filter below, and quoted paths would hide non-ASCII names.
+  git log --format=%B "${range[@]}" > "$temporary/history"
+  git -c core.quotePath=false log --no-ext-diff --no-textconv --no-renames --no-color --text \
+    --format= --patch --unified=0 "${range[@]}" > "$temporary/patches"
+  sed -n '/^+/p' "$temporary/patches" >> "$temporary/history"
   bash scripts/check-private-data.sh --message "$temporary/history"
 done < "$temporary/refs"
 bash scripts/gitleaks.sh --pre-push < "$temporary/refs"
