@@ -3,7 +3,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { readFile } from 'node:fs/promises';
 import type { Actor } from '@hivemagnus/embermend-contracts';
-import { VERSION } from '@hivemagnus/embermend-contracts';
+import { VERSION, scheduleFilterSchema } from '@hivemagnus/embermend-contracts';
 import { DomainError, LEGACY_LIST_LIMITS, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT, auditExport, auditExportInstallation, hiveEventFeed, requirePermission, type Embermend, type ListQuery, type Page } from '@hivemagnus/embermend-core';
 import type { Context } from 'hono';
 import { parseFeedQuery } from '@hivemagnus/hive-common/events';
@@ -92,6 +92,15 @@ export function createApi(service: Embermend, authenticate: Authenticate, option
   app.post('/api/v1/profile-assignments', async c => c.json({ id: await service.records.assignment(c.get('actor'), await c.req.json()) }, 201));
   app.get('/api/v1/profile-assignments', c => list(c, LEGACY_LIST_LIMITS.assignments, query => service.records.assignmentsPage(c.get('actor'), query)));
   app.post('/api/v1/schedules', async c => c.json({ id: await service.records.schedule(c.get('actor'), await c.req.json()) }, 201));
+  // Always one cursor page (there is no legacy array form): `?kind=` and `?enabled=` filter it.
+  app.get('/api/v1/schedules', async c => {
+    const params = new URL(c.req.url).searchParams;
+    const filter = scheduleFilterSchema.safeParse({ kind: params.get('kind') ?? undefined, enabled: params.get('enabled') ?? undefined });
+    let query: ListQuery;
+    try { query = parseFeedQuery(params, { defaultLimit: LIST_DEFAULT_LIMIT, maxLimit: LIST_MAX_LIMIT }); } catch { return c.json({ error: 'INVALID_LIST_QUERY' }, 400); }
+    if (!filter.success) return c.json({ error: 'INVALID_LIST_QUERY' }, 400);
+    return c.json(await service.records.schedulesPage(c.get('actor'), query, { ...(filter.data.kind ? { kind: filter.data.kind } : {}), ...(filter.data.enabled === undefined ? {} : { enabled: filter.data.enabled === 'true' }) }));
+  });
   app.get('/api/v1/exceptions', c => list(c, LEGACY_LIST_LIMITS.exceptions, query => service.records.exceptionsPage(c.get('actor'), query)));
   app.get('/api/v1/campaigns/:id/report', async c => c.json(await service.records.campaignReport(c.get('actor'), c.req.param('id'))));
   app.get('/api/v1/findings', c => list(c, LEGACY_LIST_LIMITS.findings, query => service.findingsPage(c.get('actor'), query)));

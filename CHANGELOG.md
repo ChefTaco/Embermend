@@ -6,6 +6,7 @@
 
 - A narrower operator-only permission, `jobs:recover` (Oathweave `embermend:jobs:recover`), for reconciling an unknown job: `POST /api/v1/jobs/{id}/reconcile` and the observation it queues now accept it as well as `recover`. It allows only observing the original work: it cannot authorize or dispatch a recovery action and does not release an unreserved provider operation, which still need `recover`. Like `approve`, `policy`, `exception` and `recover`, a coordinator or integration grant carrying it is refused at sign-in (`NON_OPERATOR_AUTHORITY_ESCALATION`). Covered by unit and PostgreSQL integration tests.
 - Ardent plugin tool `embermend_job_reconcile`, which asks Embermend to reconcile an unknown job and returns the observation job's ID. It is offered only in `direct` tasks, never to peer agents or scheduled runs, and it needs an operator credential (an operator's `EMBERMEND_TOKEN`); with the coordinator's OAuth client credentials it refuses before sending anything, with code `OPERATOR_RECOVERY_REQUIRED` and effect `none`.
+- `GET /api/v1/schedules` lists the schedules in the caller's scope, so HiveXUI can show and edit recurring work. It returns one cursor page (`{ data, nextCursor }`, `schedulePageSchema`) by ascending ID, with `limit` (1 to 200, default 50), `after`, and the filters `kind` and `enabled` (`scheduleFilterSchema`). It needs `read`. Each item is in the shape `POST /api/v1/schedules` takes, without the stored actor. Covered by a PostgreSQL integration test and the OpenAPI document.
 
 ### Changed
 

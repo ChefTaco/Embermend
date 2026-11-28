@@ -128,6 +128,16 @@ account without `read` gets 403, and records outside its scope are omitted.
 Links point at HiveXUI's Embermend page. The Hive Registry announces it as
 `"capabilities": { "events.v1": { "path": "/api/v1/hive/events" } }`.
 
+`GET /api/v1/schedules?after=<cursor>&limit=<n>&kind=<kind>&enabled=<true|false>`
+lists the recurring work (`POST /api/v1/schedules`) in the caller's scope as one
+cursor page, `{ data, nextCursor }` (`schedulePageSchema`), by ascending schedule ID.
+`limit` is 1 to 200 (default 50); `kind` (`assessment`, `vulnerabilities` or `scan`) and
+`enabled` filter it, and an unknown value is a 400 `INVALID_LIST_QUERY`. It needs
+`read`; configuring a schedule still needs `policy` and `assess`. Each schedule is
+returned in the shape `POST /api/v1/schedules` takes, so a client changes or disables
+one by sending it back. A schedule configured for targets or applications outside
+the caller's scope is omitted. The actor a schedule runs as is not returned.
+
 `GET /api/v1/audit/export?after=<cursor>&limit=<n>` serves the suite audit
 export that Cindertrace pulls: every committed audit row as a HiveAuditRecord v1
 (`hiveAuditRecordSchema`), oldest first by `(createdAt, id)`, with opaque

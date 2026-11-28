@@ -15,7 +15,7 @@ import { AssessmentLedger } from '../../services/runtime/dist/assessment-ledger.
 import { reconcileDeploymentInventory } from '../../services/runtime/dist/deployment-inventory.js';
 import { createApi } from '../../services/runtime/dist/api.js';
 import { validateHiveEvent } from '@hivemagnus/hive-common/contracts';
-import { hiveEventPageSchema, hiveAuditPageSchema, hiveAuditRecordSchema } from '@hivemagnus/embermend-contracts';
+import { hiveEventPageSchema, hiveAuditPageSchema, hiveAuditRecordSchema, schedulePageSchema } from '@hivemagnus/embermend-contracts';
 
 const url = process.env['DATABASE_URL'];
 if (!url || !new URL(url).pathname.startsWith('/embermend_test') || !['127.0.0.1', 'localhost'].includes(new URL(url).hostname)) throw new Error('Explicit loopback embermend_test PostgreSQL database required');
@@ -315,6 +315,34 @@ test('PostgreSQL-backed security and execution invariants', async t => {
     assert.equal((await app.request('/api/v1/findings')).status, 401);
     await service.propose(coordinator, plan()); await service.publish(coordinator, 'fixture-plan', 1);
     const response = await app.request('/api/v1/decisions', { method: 'POST', headers: { authorization: 'Bearer fixture-coordinator-token', 'content-type': 'application/json' }, body: JSON.stringify({ planId: 'fixture-plan', revision: 1, digest: digest(await service.plan(operator, 'fixture-plan')), decision: 'approve', expiresAt: later() }) }); assert.equal(response.status, 403);
+  });
+  await t.test('schedules are listed by page within the reader scope, filtered by kind and enabled', async () => {
+    const { service } = await reset();
+    const deadline = later(); const nextAt = later();
+    const assessment = (id: string, enabled: boolean) => ({ id, scope, kind: 'assessment' as const, payload: { id: `${id}-request`, scope, targetIds: ['fixture-node'], profileId: 'fixture-inventory', profileVersion: '1', deadline }, intervalSeconds: 3600, nextAt, enabled });
+    for (const id of ['fixture-schedule-a', 'fixture-schedule-c', 'fixture-schedule-d']) await service.records.schedule(operator, assessment(id, id !== 'fixture-schedule-d'));
+    await service.records.schedule(operator, { id: 'fixture-schedule-b', scope, kind: 'vulnerabilities', payload: { id: 'fixture-schedule-b-request', scope, targetId: 'fixture-node', kind: 'ubuntu', imageRef: null, deadline }, intervalSeconds: 86400, nextAt, enabled: true });
+    const elsewhere = { installationId: 'other-installation', applicationIds: [], targetIds: [] };
+    await db.schedule.create({ data: { id: 'fixture-schedule-0-other', installationId: elsewhere.installationId, actor: serializeActor({ ...operator, scope: elsewhere }), kind: 'assessment', payload: json({}), intervalSeconds: 3600, nextAt: new Date(nextAt) } });
+    const tokens = new Map<string, Actor>([['operator', operator], ['reader', { ...operator, id: 'fixture-reader', permissions: new Set(['read']) }], ['narrow', { ...operator, scope: { ...scope, targetIds: [] } }], ['none', { ...operator, permissions: new Set(['evidence']) }]]);
+    const app = createApi(service, async token => { const actor = tokens.get(token); if (!actor) throw new Error('invalid'); return actor; });
+    const get = (path: string, token?: string) => app.request(path, token ? { headers: { authorization: `Bearer ${token}` } } : {});
+    const page = async (path: string, token = 'reader') => { const response = await get(path, token); assert.equal(response.status, 200, path); return schedulePageSchema.parse(await response.json()); };
+    assert.equal((await get('/api/v1/schedules')).status, 401);
+    assert.equal((await get('/api/v1/schedules', 'none')).status, 403);
+    for (const query of ['?kind=reboot', '?enabled=yes', '?limit=0', '?after=!!']) assert.equal((await get(`/api/v1/schedules${query}`, 'reader')).status, 400, query);
+    const all = await page('/api/v1/schedules');
+    assert.deepEqual(all.data.map(item => item.id), ['fixture-schedule-a', 'fixture-schedule-b', 'fixture-schedule-c', 'fixture-schedule-d']); assert.equal(all.nextCursor, null);
+    // Each schedule is in the shape POST /schedules takes, so it can be sent back to change it.
+    assert.deepEqual(all.data[0], { ...assessment('fixture-schedule-a', true), nextAt: new Date(nextAt).toISOString() });
+    const first = await page('/api/v1/schedules?limit=3'); assert.equal(first.data.length, 3); assert.ok(first.nextCursor);
+    assert.deepEqual((await page(`/api/v1/schedules?limit=3&after=${first.nextCursor}`)).data.map(item => item.id), ['fixture-schedule-d']);
+    assert.deepEqual((await page('/api/v1/schedules?kind=vulnerabilities')).data.map(item => item.id), ['fixture-schedule-b']);
+    assert.deepEqual((await page('/api/v1/schedules?kind=assessment&enabled=false')).data.map(item => item.id), ['fixture-schedule-d']);
+    assert.deepEqual((await page('/api/v1/schedules?enabled=true')).data.map(item => item.id), ['fixture-schedule-a', 'fixture-schedule-b', 'fixture-schedule-c']);
+    // A narrower scope does not see schedules for targets outside it, and no reader sees another installation.
+    assert.deepEqual((await page('/api/v1/schedules', 'narrow')).data, []);
+    assert.equal((await page('/api/v1/schedules', 'operator')).data.some(item => item.id === 'fixture-schedule-0-other'), false);
   });
   await t.test('audit export pages every committed audit row oldest first for authorized readers only', async () => {
     const { service } = await reset();
