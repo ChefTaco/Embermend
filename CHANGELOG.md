@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-29
+
+Adds the operator-only `jobs:recover` permission, the Ardent `embermend_job_reconcile` tool and `GET /api/v1/schedules`, and writes `execution.reconciled` audit rows only when an observation changes something. No migration; read the upgrade notes before rolling back to 0.6.1 or earlier.
+
 ### Added
 
 - A narrower operator-only permission, `jobs:recover` (Oathweave `embermend:jobs:recover`), for reconciling an unknown job: `POST /api/v1/jobs/{id}/reconcile` and the observation it queues now accept it as well as `recover`. It allows only observing the original work: it cannot authorize or dispatch a recovery action and does not release an unreserved provider operation, which still need `recover`. Like `approve`, `policy`, `exception` and `recover`, a coordinator or integration grant carrying it is refused at sign-in (`NON_OPERATOR_AUTHORITY_ESCALATION`). Covered by unit and PostgreSQL integration tests.
