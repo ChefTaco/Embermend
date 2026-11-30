@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A fake CLI protocol peer. No external calls, credentials, or repository execution.
 import { createInterface } from 'node:readline';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 const args = process.argv.slice(2);
 if (args.includes('--version')) { console.log('fixture-cli 1.0.0'); process.exit(0); }
@@ -16,7 +16,7 @@ if (args.includes('--print')) {
   ensure(process.cwd() === process.env.HOME && process.env.CLAUDE_CONFIG_DIR !== process.env.HOME);
   let input = ''; for await (const part of process.stdin) input += part;
   const model = value('--model');
-  if (model === 'fixture-wait') { writeFileSync(join(process.env.CLAUDE_CONFIG_DIR, 'started'), String(process.pid)); setInterval(() => undefined, 1000); }
+  if (model === 'fixture-wait') { const startedFile = join(process.env.CLAUDE_CONFIG_DIR, 'started'); writeFileSync(`${startedFile}.tmp`, String(process.pid)); renameSync(`${startedFile}.tmp`, startedFile); setInterval(() => undefined, 1000); }
   else console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, structured_output: candidate, modelUsage: model === 'fixture-empty' ? {} : { [model === 'fixture-rerouted' ? 'other-model' : model]: {} }, permission_denials: model === 'fixture-tools' ? [{}] : [] }));
 } else {
   ensure(args.includes('app-server'));
