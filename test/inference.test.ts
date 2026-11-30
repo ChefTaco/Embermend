@@ -9,6 +9,17 @@ const signal = (): AbortSignal => AbortSignal.timeout(10000);
 const command = resolve('test/fixtures/inference-cli.mjs');
 async function credentials(): Promise<string> { const home = await mkdtemp(join(tmpdir(), 'embermend-fixture-')); for (const name of ['auth.json', '.credentials.json']) await writeFile(join(home, name), '{}', { mode: 0o600 }); return home; }
 const provider = (kind: 'codex-cli' | 'claude-cli', credentialHome: string, model = 'fixture-model') => inferenceProviderSchema.parse({ kind, credentialHome, command, expectedVersion: 'fixture-cli 1.0.0', ref: 'fixture', model });
+// The fixture CLI writes its pid to `started` once it is running. Wait for a whole, positive pid: an empty or
+// partly written file must not count as started.
+async function startedPid(home: string): Promise<number> {
+  for (let i = 0; i < 500; i++) {
+    const pid = Number(await readFile(join(home, 'started'), 'utf8').catch(() => ''));
+    if (Number.isSafeInteger(pid) && pid > 0) return pid;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error('the fixture CLI did not report its pid within 5 s');
+}
+
 test('configuration rejects unapproved transport, credentials in URLs, duplicates and unknown keys', () => {
   const base = { kind: 'llamacpp', ref: 'fixture', model: 'fixture-model', baseUrl: 'http://model.example.com/v1', localNetworkApproved: true };
   assert.equal(inferenceProviderSchema.safeParse(base).success, true);
@@ -49,7 +60,7 @@ test('cancellation kills and reaps a running CLI before returning', async () => 
   const home = await credentials(); const stop = new AbortController();
   try {
     const pending = inferenceModel(provider('claude-cli', home, 'fixture-wait')).analyze('system', 'source', stop.signal);
-    let pid = 0; for (let i = 0; i < 100; i++) { try { pid = Number(await readFile(join(home, 'started'), 'utf8')); break; } catch { await new Promise(resolve => setTimeout(resolve, 10)); } }
+    const pid = await startedPid(home);
     assert.ok(pid > 0); stop.abort(); await assert.rejects(pending); assert.throws(() => process.kill(pid, 0));
   } finally { stop.abort(); await rm(home, { recursive: true, force: true }); }
 });
@@ -69,8 +80,7 @@ test('broker capacity, shutdown and terminal completion release the active slot'
     const app = createInferenceBroker({ providers: [provider('claude-cli', home, 'fixture-wait')], maxConcurrent: 1 }, token, {}, shutdown.signal);
     const body = { model: 'fixture', messages: [{ role: 'system', content: 'system' }, { role: 'user', content: 'source' }], response_format: { type: 'json_object' }, embermend_context: { providerRef: 'fixture', operationId: 'fixture-operation', allowRemoteModel: true } };
     const request = () => app.request('/v1/chat/completions', { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
-    const first = request(); let pid = 0;
-    for (let i = 0; i < 100; i++) { try { pid = Number(await readFile(join(home, 'started'), 'utf8')); break; } catch { await new Promise(resolve => setTimeout(resolve, 10)); } }
+    const first = request(); const pid = await startedPid(home);
     assert.ok(pid > 0); assert.equal((await request()).status, 429);
     shutdown.abort(); assert.equal((await first).status, 503); assert.throws(() => process.kill(pid, 0));
     assert.equal((await request()).status, 503);
