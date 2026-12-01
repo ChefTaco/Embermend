@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-01
+
+Security patch: the images and the package lock carry cross-spawn 7.1.2. Runtime code is unchanged from 0.7.0. No migration.
+
+### Security
+
+- cross-spawn, a production dependency through `prisma` (`@prisma/dev` > `foreground-child`), is locked at 7.1.2 instead of 7.0.6, fixing [GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) (command injection when spawning batch files on Windows). Only Windows is affected, so the Linux images were not exploitable, but the 0.7.0 images (`embermend` and `embermend-scanner`, both in `/app/node_modules`) and package lock carried the advisory, which image scans that block HIGH and CRITICAL findings flag.
+
+### Upgrade notes
+
+- Nothing to do: the API, worker and scanner behave exactly as in 0.7.0. Rolling back to 0.7.0 is safe, but brings back the flagged package; the 0.7.0 rollback notes below still apply to earlier releases.
+
 ## [0.7.0] - 2026-11-29
 
 Adds the operator-only `jobs:recover` permission, the Ardent `embermend_job_reconcile` tool and `GET /api/v1/schedules`, and writes `execution.reconciled` audit rows only when an observation changes something. No migration; read the upgrade notes before rolling back to 0.6.1 or earlier.
