@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-02
+
+Rebuild patch: the images carry OpenSSL 4.0.4. Runtime code is unchanged from 0.7.1. No migration.
+
+### Security
+
+- Security: OpenSSL 4.0.4 in the image (CVE-2026-107494, CVE-2026-124709). No behaviour change. The `embermend` and `embermend-scanner` images build on the shared runtime image `hive-node-runtime` 26.13.1-2, which requires `openssl-4.0`, `openssl-4.0-libssl` and `openssl-4.0-libcrypto` 4.0.4-r0 or later (0.7.1 carried 4.0.3-r8).
+
+### Upgrade notes
+
+- Nothing to do: the API, worker and scanner behave exactly as in 0.7.1. Rolling back to 0.7.1 is safe, but brings back the flagged OpenSSL packages.
+
 ## [0.7.1] - 2026-12-01
 
 Security patch: the images and the package lock carry cross-spawn 7.1.2. Runtime code is unchanged from 0.7.0. No migration.
