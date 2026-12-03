@@ -80,7 +80,8 @@ Node's `--env-file` flag. Both processes share the same PostgreSQL database.
 PostgreSQL does not answer; the container healthcheck uses it) database readiness, and
 `GET /health/compatibility` the runtime and bridge protocol; the authenticated
 `GET /api/v1/readiness` reports Magnus and inventory readiness. When Oathweave's keys or
-userinfo endpoint cannot be reached, authenticated routes answer
+userinfo endpoint cannot be reached, or its key set answer is larger than 256 KiB or is not a
+key set, authenticated routes answer
 `503 IDENTITY_PROVIDER_UNAVAILABLE` with `Retry-After: 1` instead of a 401, so clients retry
 rather than sign out. `MAGNUS_URL` may carry a base path; Magnus routes are joined under it.
 

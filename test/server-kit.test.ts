@@ -54,6 +54,33 @@ test('the API answers 503 with Retry-After for an identity outage, sends suite h
   assert.ok(!JSON.stringify(body).includes('127.0.0.1'));
 });
 
+test('a key set answer that is too large or is not a key set is an identity outage, never an accepted token', async t => {
+  const pair = await generateKeyPair('RS256'); const publicKey = await exportJWK(pair.publicKey); publicKey.kid = 'fixture-key';
+  const token = await new SignJWT({ permissions: ['embermend:read'], actorType: 'USER', sessionId: 'fixture-session', clientId: 'hivexui-embermend', roles: [] }).setProtectedHeader({ alg: 'RS256', kid: 'fixture-key' }).setIssuer(issuer).setAudience('embermend').setSubject('fixture-user').setJti('fixture-token-id').setIssuedAt().setExpirationTime('5m').sign(pair.privateKey);
+  // The identity provider as the verifier reaches it: the key set is fetched, not injected.
+  const provider = (jwks: () => Response) => { let fetched = 0; const request: typeof fetch = async input => { if (String(input) === config.jwksUrl) { fetched += 1; return jwks(); } return Response.json({ sub: 'fixture-user' }); }; return { authenticate: oathweaveAuthenticator(config, { request }), fetched: () => fetched }; };
+  const valid = provider(() => Response.json({ keys: [publicKey] }));
+  assert.equal((await valid.authenticate(token)).id, 'fixture-user'); assert.equal(valid.fetched(), 1);
+  const answers: Record<string, () => Response> = {
+    // Valid JSON holding the real key: only its size (over 256 KiB) makes it unacceptable.
+    oversized: () => Response.json({ keys: [publicKey], padding: 'x'.repeat(262145) }),
+    'not a key set': () => Response.json({ keys: 'fixture' }),
+    'not JSON': () => new Response('<html>fixture sign-in page</html>', { headers: { 'content-type': 'text/html' } }),
+  };
+  const db = database('postgresql://fixture:fixture@127.0.0.1:1/embermend_test_server_kit');
+  t.after(async () => db.$disconnect());
+  const service = new Embermend(db, new MagnusClient('https://magnus.example.com', 'fixture-magnus-token-not-real-000000'));
+  const headers = { authorization: `Bearer ${token}` };
+  assert.equal((await createApi(service, provider(() => Response.json({ keys: [publicKey] })).authenticate).request('/api/v1/access', { headers })).status, 200);
+  for (const [name, jwks] of Object.entries(answers)) {
+    const refused = provider(jwks);
+    await assert.rejects(refused.authenticate(token), (error: unknown) => isOathweaveError(error) && error.reason === 'jwks_unavailable' && identityProviderUnavailable(error), name);
+    assert.ok(refused.fetched() > 0, name);
+    const response = await createApi(service, provider(jwks).authenticate).request('/api/v1/access', { headers });
+    assert.equal(response.status, 503, name); assert.equal(response.headers.get('retry-after'), '1', name); assert.deepEqual(await response.json(), { error: 'IDENTITY_PROVIDER_UNAVAILABLE' }, name);
+  }
+});
+
 test('Magnus paths are joined under a MAGNUS_URL base path', async () => {
   const seen: string[] = [];
   const request: typeof fetch = async input => { seen.push(String(input)); return Response.json({ error: 'fixture' }, { status: 404 }); };
