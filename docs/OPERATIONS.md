@@ -84,7 +84,7 @@ the action is refused with `AUTHORIZER_AUTHORITY_UNAVAILABLE` and a campaign goe
 back to the queue to try again.
 
 An operator's approval is usable for at most `EMBERMEND_APPROVAL_MAX_HOURS` (1 to
-8760, default 24) after it was given, whatever expiry was asked for and however long
+8760, default 72) after it was given, whatever expiry was asked for and however long
 the plan's own window is; set the same value on the API and the worker. The operation
 sent to Magnus expires with the approval. A plan whose window opens later than that
 after the approval needs approving again closer to the time, or a longer setting. A

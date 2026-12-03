@@ -49,8 +49,8 @@ function findingEvidenceScope(finding: Finding, evidence: Evidence, subjectId: s
  * current authority cannot be read; the dispatch that asked is then refused.
  */
 export type CurrentAuthority = (subject: string) => Actor | null | Promise<Actor | null>;
-/** The longest an operator's approval stays usable unless `maxApprovalMs` says otherwise: 24 hours. */
-export const DEFAULT_MAX_APPROVAL_MS = 24 * 3600 * 1000;
+/** The longest an operator's approval stays usable unless `maxApprovalMs` says otherwise: 72 hours. */
+export const DEFAULT_MAX_APPROVAL_MS = 72 * 3600 * 1000;
 export interface EmbermendOptions {
   /**
    * Checked at every dispatch for whoever authorized the plan. Without it (tests, embedding)
