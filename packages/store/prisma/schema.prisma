@@ -31,6 +31,10 @@ model Evidence {
   digest String
   data Json
   createdAt DateTime @default(now())
+  // The authenticated actor that ingested the record, and its kind. Null on rows stored
+  // before migration 20261203000000_ingesting_actor.
+  ingestedBy String?
+  ingestedByKind String?
   @@index([installationId, subjectId])
 }
 model Observation {
@@ -150,6 +154,8 @@ model Verification {
   occurrenceId String
   data Json
   createdAt DateTime @default(now())
+  ingestedBy String?
+  ingestedByKind String?
   @@index([occurrenceId])
 }
 model Exception {

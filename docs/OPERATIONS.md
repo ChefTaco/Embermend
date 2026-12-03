@@ -16,6 +16,22 @@ permission afterward. Creating or starting remediation, writing a branch, merge,
 artifact publication, deployment, exception acceptance and recovery require their
 own permissions and matching authorization. A role name alone grants none of them.
 
+A service cannot validate its own work. A coordinator or integration grant that holds
+`ingest` together with `propose`, `execute` or `publish-explanation` still loads (log
+`grants.self_validating_service_grant`), but its principal is refused at sign-in with
+`SERVICE_CANNOT_VALIDATE_ITS_OWN_EVIDENCE`, whatever its grant is called and whatever one
+token asks for. Give the service that proposes and runs plans and the service that
+ingests evidence and verifications separate subjects, as a suite installation does
+(`embermend-coordinator` and `embermend-verifier`). Operators are people and may hold
+both. Embermend records the authenticated actor that ingested every evidence and
+verification record. At dispatch, a verification, or the evidence it rests on, that
+the executing service ingested itself is refused (`VERIFICATION_NOT_INDEPENDENT_OF_EXECUTOR`),
+and the same holds for the recovery, build and publication evidence a plan relies on;
+an owner-settlement review must have been ingested by an operator. The `source` label
+and the `independent` flag inside a record are written by its sender and decide none of
+this. Records stored before the ingesting actor was recorded are judged by the earlier
+rules.
+
 `audit:read` (`embermend:audit:read` on the token) allows the audit export at
 `/api/v1/audit/export` and nothing else. Grant it to the Cindertrace collector's
 service account, which then reads every installation, and to an operator only

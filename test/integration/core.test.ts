@@ -760,6 +760,38 @@ test('PostgreSQL-backed security and execution invariants', async t => {
     await new Promise(resolve => setTimeout(resolve, 2100)); await tick(service, 'fixture-resumed-canary-worker', new AbortController().signal); const completed = await service.job(operator, jobId); assert.equal(completed.status, 'completed'); assert.equal(completed.error, null); assert.equal(completed.deadline, before.deadline); assert.equal(magnus.requests.filter(request => request.planId === value.id).length, 2);
   });
 
+  await t.test('the ingesting actor is recorded, and a service cannot pass a gate with evidence or verification it ingested itself', async () => {
+    const { service, magnus } = await reset(); const initial = plan(); const first = initial.actions[0]; assert.ok(first);
+    // A service that can both run plans and ingest. Sign-in refuses such a grant; the gates must hold even so.
+    const selfServing: Actor = { id: 'fixture-self-serving', kind: 'integration', permissions: new Set(['read', 'evidence', 'ingest', 'execute']), scope };
+    const verifier: Actor = { id: 'fixture-verifier', kind: 'integration', permissions: new Set(['read', 'evidence', 'ingest']), scope };
+    const value: Plan = { ...initial, actions: [{ ...first, verificationIds: ['own-verification'] }, { ...first, id: 'after-canary', dependsOn: ['fixture-action'], verificationIds: ['own-evidence-verification'] }, { ...first, id: 'last', dependsOn: ['after-canary'], verificationIds: ['unused-verification'] }] };
+    const proposed = await service.propose(coordinator, value); await service.publish(coordinator, value.id, 1); await service.decide(operator, { planId: value.id, revision: 1, digest: proposed.digest, decision: 'approve', expiresAt: value.expiresAt });
+    await service.dispatch(selfServing, value.id, 'fixture-action'); assert.equal(magnus.requests.length, 1);
+    const proof = (id: string) => ({ ...evidence(), id, content: { findingIdentity: finding().identity, securityCheckPassed: true, runningStateVerified: true } });
+    const verification = (id: string, evidenceId: string) => ({ id, occurrenceId: occurrence().id, dimension: 'runtime', result: 'pass', method: evidence().method, evidenceIds: [evidenceId], coverage: occurrence().coverage, revision: null, artifactDigest: null, targetId: 'fixture-node', healthPassed: true, observedAt: now(), independent: true, consumerMigrationVerified: false });
+    // It says its own action worked, with `independent: true` and a `magnus` source label.
+    const ownProof = proof('own-proof'); await service.evidence(selfServing, ownProof); await service.verify(selfServing, verification('own-verification', 'own-proof'));
+    const storedEvidence = await db.evidence.findUniqueOrThrow({ where: { id: 'own-proof' } }); assert.deepEqual([storedEvidence.ingestedBy, storedEvidence.ingestedByKind], ['fixture-self-serving', 'integration']);
+    const storedVerification = await db.verification.findUniqueOrThrow({ where: { id: 'own-verification' } }); assert.deepEqual([storedVerification.ingestedBy, storedVerification.ingestedByKind], ['fixture-self-serving', 'integration']);
+    await assert.rejects(service.dispatch(selfServing, value.id, 'after-canary'), /VERIFICATION_NOT_INDEPENDENT_OF_EXECUTOR/); assert.equal(magnus.requests.length, 1);
+    // The same records are acceptable to an executor that did not write them.
+    await service.dispatch(coordinator, value.id, 'after-canary'); assert.equal(magnus.requests.length, 2);
+    // A verification by an independent verifier that rests on the executor's own evidence is refused too.
+    await service.evidence(selfServing, proof('own-second-proof')); await service.verify(verifier, verification('own-evidence-verification', 'own-second-proof'));
+    await assert.rejects(service.dispatch(selfServing, value.id, 'last'), /VERIFICATION_NOT_INDEPENDENT_OF_EXECUTOR/); assert.equal(magnus.requests.length, 2);
+    await service.dispatch(coordinator, value.id, 'last'); assert.equal(magnus.requests.length, 3);
+    // Re-sending identical evidence keeps the original ingesting actor.
+    await service.evidence(verifier, ownProof); assert.equal((await db.evidence.findUniqueOrThrow({ where: { id: 'own-proof' } })).ingestedBy, 'fixture-self-serving');
+
+    // Records stored before the ingesting actor was recorded are judged by the earlier rules only.
+    const legacy = await reset(); const old: Plan = { ...initial, actions: [first, { ...first, id: 'after-canary', dependsOn: ['fixture-action'] }] };
+    const again = await legacy.service.propose(coordinator, old); await legacy.service.publish(coordinator, old.id, 1); await legacy.service.decide(operator, { planId: old.id, revision: 1, digest: again.digest, decision: 'approve', expiresAt: old.expiresAt });
+    await legacy.service.dispatch(selfServing, old.id, 'fixture-action');
+    await db.verification.create({ data: { id: 'fixture-verification', occurrenceId: occurrence().id, data: json(verification('fixture-verification', evidence().id)) } });
+    await legacy.service.dispatch(selfServing, old.id, 'after-canary'); assert.equal(legacy.magnus.requests.length, 2);
+  });
+
   await t.test('failed canary verification pauses a waiting campaign before another native dispatch', async () => {
     const { service, magnus } = await reset(); const initial = plan(); const first = initial.actions[0]; assert.ok(first);
     const value: Plan = { ...initial, actions: [...initial.actions, { ...first, id: 'after-canary', dependsOn: ['fixture-action'] }] };

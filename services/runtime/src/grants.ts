@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from 'node:fs';
 import { z } from 'zod';
-import { grantsSchema, OathweaveDirectory, roleScopesSchema, type AccountLookup, type RoleScopes } from '@hivemagnus/embermend-integrations';
+import { grantsSchema, OathweaveDirectory, roleScopesSchema, selfValidatingGrant, type AccountLookup, type RoleScopes } from '@hivemagnus/embermend-integrations';
 import { grantAuthority, grantSubjectAuthority, oathweaveRoleAuthority, oathweaveSubjectAuthority, type Grants, type StoredAuthority, type SubjectAuthority } from './authority.js';
 import { OathweaveError } from '@hivemagnus/hive-common/oathweave';
 import { errorFields, logger } from './log.js';
@@ -10,7 +10,14 @@ export type GrantSource = () => Grants;
 /** How often a grants (or role scopes) file is checked for a change. */
 export const GRANTS_FILE_CHECK_MS = 2000;
 
-const parse = (text: string): Grants => grantsSchema.parse(JSON.parse(text));
+const parse = (text: string): Grants => {
+  const grants = grantsSchema.parse(JSON.parse(text));
+  // Such a grant still loads, so one entry cannot stop every other subject, but its
+  // principal is refused at sign-in (SERVICE_CANNOT_VALIDATE_ITS_OWN_EVIDENCE).
+  const refused = grants.filter(selfValidatingGrant).length;
+  if (refused) logger.warn('grants.self_validating_service_grant', { grants: refused });
+  return grants;
+};
 
 /** Seconds a file that no longer loads keeps its last valid value in force, unless set otherwise. */
 export const DEFAULT_RELOAD_GRACE_SECONDS = 300;

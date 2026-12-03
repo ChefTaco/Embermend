@@ -3,7 +3,7 @@ import type { JWTVerifyGetKey } from 'jose';
 import { createOathweaveVerifier, createServiceTokenProvider, isOathweaveError, statusForReason, type ServiceTokenProvider } from '@hivemagnus/hive-common/oathweave';
 import { z } from 'zod';
 import { roleAuthority, type AccountLookup, type RoleScopes } from './oathweave-roles.js';
-import { capabilitySchema, operationRequestSchema, receiptSchema, permissions, operatorOnlyPermissions, scopeSchema, jsonObject, type Actor, type OperationRequest, type Receipt } from '@hivemagnus/embermend-contracts';
+import { capabilitySchema, operationRequestSchema, receiptSchema, permissions, operatorOnlyPermissions, scopeSchema, jsonObject, type Actor, type OperationRequest, type Permission, type Receipt } from '@hivemagnus/embermend-contracts';
 
 export class IntegrationError extends Error { constructor(public readonly code: string, public readonly uncertain: boolean) { super(code); } }
 export function endpoint(value: string, allowLoopback = false): URL {
@@ -48,6 +48,16 @@ export class MagnusClient implements Magnus {
   async dispatch(request: OperationRequest, signal?: AbortSignal) { try { return receiptSchema.parse(await this.call('/api/v1/embermend/operations', 'POST', operationRequestSchema.parse(request), signal)); } catch (error) { if (error instanceof IntegrationError) throw error; throw new IntegrationError('MAGNUS_INVALID_DISPATCH_RECEIPT', true); } }
   async receipt(operationId: string, signal?: AbortSignal) { return receiptSchema.parse(await this.call(`/api/v1/embermend/operations/${encodeURIComponent(operationId)}`, 'GET', undefined, signal)); }
 }
+/** Permissions that make plans happen; a service holding one of them cannot also hold `ingest`. */
+export const planAuthoringPermissions: readonly Permission[] = ['propose', 'execute', 'publish-explanation'];
+/**
+ * True for a coordinator or integration grant that holds `ingest` together with `propose`,
+ * `execute` or `publish-explanation`: such a principal could supply the evidence and the
+ * verification that validate its own plans. Operators are people and are not judged here.
+ */
+export function selfValidatingGrant(grant: { kind: 'operator' | 'coordinator' | 'integration'; permissions: readonly Permission[] }): boolean {
+  return grant.kind !== 'operator' && grant.permissions.includes('ingest') && planAuthoringPermissions.some(permission => grant.permissions.includes(permission));
+}
 const grantSchema = z.object({ subject: z.string(), kind: z.enum(['operator', 'coordinator', 'integration']), permissions: z.array(z.enum(permissions)), scope: scopeSchema }).strict();
 export const grantsSchema = z.array(grantSchema);
 /**
@@ -89,6 +99,9 @@ export function oathweaveAuthenticator(config: { issuer: string; jwksUrl: string
     const allowed = grant.permissions.filter(permission => principal.permissions.includes(`embermend:${permission}`));
     if (grant.kind !== 'operator' && allowed.some(permission => operatorOnlyPermissions.includes(permission))) throw new Error('NON_OPERATOR_AUTHORITY_ESCALATION');
     if (grant.kind === 'coordinator' && allowed.includes('ingest')) throw new Error('COORDINATOR_CANNOT_VALIDATE_ITS_OWN_EVIDENCE');
+    // Decided by what the grant holds, not by its `kind` label or by what one token asks for:
+    // a service that can ingest evidence may not also propose, explain or execute plans.
+    if (selfValidatingGrant(grant)) throw new Error('SERVICE_CANNOT_VALIDATE_ITS_OWN_EVIDENCE');
     return { id: grant.subject, kind: grant.kind, scope: grant.scope, permissions: new Set(allowed) };
   };
 }
