@@ -1071,22 +1071,22 @@ test('PostgreSQL-backed security and execution invariants', async t => {
   });
   await t.test('an approval is usable for at most the approval lifetime, also when it was stored before the limit', async () => {
     const { service, magnus } = await reset(); const hour = 3600000;
-    assert.equal(service.maxApprovalMs, 24 * hour);
-    const longPlan = { ...plan(), expiresAt: new Date(Date.now() + 72 * hour).toISOString() };
+    assert.equal(service.maxApprovalMs, 72 * hour);
+    const longPlan = { ...plan(), expiresAt: new Date(Date.now() + 120 * hour).toISOString() };
     const proposed = await service.propose(coordinator, longPlan); await service.publish(coordinator, proposed.id, 1);
     const approve = (using: Embermend) => using.decide(operator, { planId: proposed.id, revision: 1, digest: proposed.digest, decision: 'approve', expiresAt: longPlan.expiresAt });
     const decisionId = await approve(service);
-    // Asked to last as long as the plan (72 hours); stored for 24.
+    // Asked to last as long as the plan (120 hours); stored for 72.
     const stored = await db.authorization.findUniqueOrThrow({ where: { id: decisionId } });
-    assert.ok(stored.expiresAt.getTime() <= Date.now() + 24 * hour && stored.expiresAt.getTime() > Date.now() + 23 * hour);
-    // An approval stored by an earlier release, valid until the plan expires and given 25 hours ago.
-    await db.authorization.update({ where: { id: decisionId }, data: { expiresAt: new Date(longPlan.expiresAt), createdAt: new Date(Date.now() - 25 * hour) } });
+    assert.ok(stored.expiresAt.getTime() <= Date.now() + 72 * hour && stored.expiresAt.getTime() > Date.now() + 71 * hour);
+    // An approval stored by an earlier release, valid until the plan expires and given 73 hours ago.
+    await db.authorization.update({ where: { id: decisionId }, data: { expiresAt: new Date(longPlan.expiresAt), createdAt: new Date(Date.now() - 73 * hour) } });
     await assert.rejects(service.dispatch(coordinator, proposed.id, 'fixture-action'), /CURRENT_AUTHORIZATION_REQUIRED/); assert.equal(magnus.requests.length, 0);
     // A longer configured lifetime keeps it usable; so does being younger than the lifetime.
-    const patient = new Embermend(db, magnus, undefined, undefined, { maxApprovalMs: 48 * hour });
-    assert.ok((await db.authorization.findUniqueOrThrow({ where: { id: await approve(patient) } })).expiresAt.getTime() > Date.now() + 47 * hour);
+    const patient = new Embermend(db, magnus, undefined, undefined, { maxApprovalMs: 96 * hour });
+    assert.ok((await db.authorization.findUniqueOrThrow({ where: { id: await approve(patient) } })).expiresAt.getTime() > Date.now() + 95 * hour);
     const younger = await approve(service);
-    await db.authorization.update({ where: { id: younger }, data: { expiresAt: new Date(longPlan.expiresAt), createdAt: new Date(Date.now() - 23 * hour) } });
+    await db.authorization.update({ where: { id: younger }, data: { expiresAt: new Date(longPlan.expiresAt), createdAt: new Date(Date.now() - 71 * hour) } });
     await service.dispatch(coordinator, proposed.id, 'fixture-action'); assert.equal(magnus.requests.length, 1);
     // Magnus is told the operation expires when the approval does, an hour from now, not with the plan.
     const sent = magnus.requests[0]; assert.ok(sent && Date.parse(sent.expiresAt) <= Date.now() + hour + 1000 && Date.parse(sent.expiresAt) > Date.now() + hour - 60000);
@@ -1094,7 +1094,7 @@ test('PostgreSQL-backed security and execution invariants', async t => {
     const second = await reset(); const standing = second.service;
     const next = await standing.propose(coordinator, plan()); await standing.policy(operator, policy()); await standing.publish(coordinator, next.id, 1);
     const authorizationId = await standing.authorizePolicy(coordinator, next.id, 'fixture-policy');
-    await db.authorization.update({ where: { id: authorizationId }, data: { createdAt: new Date(Date.now() - 25 * hour) } });
+    await db.authorization.update({ where: { id: authorizationId }, data: { createdAt: new Date(Date.now() - 73 * hour) } });
     await standing.dispatch(coordinator, next.id, 'fixture-action'); assert.equal(second.magnus.requests.length, 1);
   });
   await t.test('a running campaign checks its actor again before each further action', async () => {
