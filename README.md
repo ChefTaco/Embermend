@@ -71,7 +71,7 @@ Node's `--env-file` flag. Both processes share the same PostgreSQL database.
 
 | Command | Process |
 |---|---|
-| `npm start` | API on `EMBERMEND_BIND`:`EMBERMEND_PORT` (default `127.0.0.1:4180`) |
+| `npm start` | API on `EMBERMEND_BIND`:`EMBERMEND_PORT` (default `127.0.0.1:4180`; HTTPS with `EMBERMEND_TLS_CERT_FILE` and `EMBERMEND_TLS_KEY_FILE`) |
 | `npm run worker` | Durable work processing |
 | `npm run inference` | Optional inference broker on `127.0.0.1:${EMBERMEND_INFERENCE_PORT:-4181}` ([provider guide](docs/INFERENCE.md)) |
 | `node services/runtime/dist/index.js migrate` | Apply database migrations (`verify-initialization` checks them) |

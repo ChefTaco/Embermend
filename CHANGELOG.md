@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- The API can serve TLS itself. With `EMBERMEND_TLS_CERT_FILE` and `EMBERMEND_TLS_KEY_FILE` (set together) it serves HTTPS on `EMBERMEND_BIND`, and the container health check probes it over TLS. Without them nothing changes: plain HTTP on `EMBERMEND_BIND`, `127.0.0.1` unless set. When `EMBERMEND_BIND` puts plain HTTP on an address beyond loopback, as a Hive suite does behind its ingress, the API now logs `api.cleartext_listener` at startup. See [API listener](docs/OPERATIONS.md#api-listener).
+
 ### Security
 
 - An authorization is honoured only while whoever gave it still holds that authority. Before, an approval kept working after the approving operator's grant was removed or narrowed: dispatch checked the stored approval, never the approver. Now every dispatch (Magnus actions, repository changes, merges and artifact publication) reads the current grant, or in Oathweave role mode the current Oathweave account and roles, of the operator who approved the plan (`approve` over the plan's scope) or of whoever applied the standing policy (`execute` over it). Without it the action is refused with `AUTHORIZER_AUTHORITY_REVOKED` before anything reaches Magnus; a new approval by a current operator lets the plan continue. If the identity provider cannot be read, the action is refused with `AUTHORIZER_AUTHORITY_UNAVAILABLE` and a campaign goes back to the queue.

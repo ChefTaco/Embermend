@@ -91,6 +91,20 @@ after the approval needs approving again closer to the time, or a longer setting
 standing policy authorization is not bounded by this setting: it ends with its policy.
 Production mutation policies stay disabled until explicitly authorized.
 
+## API listener
+
+The API serves TLS, or it stays on loopback. With `EMBERMEND_TLS_CERT_FILE` and
+`EMBERMEND_TLS_KEY_FILE` (PEM files, set together, read at startup; TLS 1.2 or later) it
+serves HTTPS on `EMBERMEND_BIND`. Without them it serves plain HTTP on `EMBERMEND_BIND`,
+which is `127.0.0.1` unless set. The container health check follows whichever is in use.
+
+Plain HTTP beyond loopback happens only when `EMBERMEND_BIND` names such an address
+explicitly, and the API then logs `api.cleartext_listener` at startup. A Hive suite does
+this on purpose (`EMBERMEND_BIND=0.0.0.0`): its ingress terminates TLS and reaches the
+API over a private container network that nothing else joins. Every request carries a
+bearer token, so do not publish that port or attach other workloads to that network;
+anywhere else, configure the certificate.
+
 ## Vulnerability result limits
 
 A vulnerability assessment result comes from the assessed host. One result creates at
