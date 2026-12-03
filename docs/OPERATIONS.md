@@ -39,6 +39,26 @@ scheduled occurrence is blocked (audit `schedule.blocked` with the same reason) 
 an operator re-creates the schedule. Narrowed permissions are intersected with the
 grant (audit `job.authority-narrowed` or `schedule.authority-narrowed`), so work
 continues only while it still holds the permission its normal admission requires.
+A running campaign is checked the same way again before each further action, so a
+grant removed while it runs stops it at the next action boundary (the audit entry
+names how many actions had completed).
+
+An authorization is honoured only while whoever gave it still holds that authority.
+At every dispatch Embermend reads the current grant (or, in Oathweave role mode, the
+current Oathweave account and roles) of the operator who approved the plan, who must
+still hold `approve` over the plan's scope, or of whoever applied a standing policy,
+who must still hold `execute` over it. Otherwise the action is refused with
+`AUTHORIZER_AUTHORITY_REVOKED` and nothing is sent to Magnus; a new approval by a
+current operator lets the plan continue. When the identity provider cannot be read,
+the action is refused with `AUTHORIZER_AUTHORITY_UNAVAILABLE` and a campaign goes
+back to the queue to try again.
+
+An operator's approval is usable for at most `EMBERMEND_APPROVAL_MAX_HOURS` (1 to
+8760, default 24) after it was given, whatever expiry was asked for and however long
+the plan's own window is; set the same value on the API and the worker. The operation
+sent to Magnus expires with the approval. A plan whose window opens later than that
+after the approval needs approving again closer to the time, or a longer setting. A
+standing policy authorization is not bounded by this setting: it ends with its policy.
 Production mutation policies stay disabled until explicitly authorized.
 
 ## Operator authority from Oathweave roles

@@ -70,6 +70,7 @@ export async function tick(service: Embermend, owner: string, signal: AbortSigna
       const payload = z.object({ planId: z.string(), revision: z.number(), scope: scopeSchema }).strict().parse(job.payload); const plan = planSchema.parse(await service.plan(actor, payload.planId));
       if (plan.revision !== payload.revision) throw new DomainError('PLAN_CHANGED');
       const done = new Set<string>(); const remaining = [...plan.actions].sort((a, b) => Number(b.targetId === plan.canaryTargetId) - Number(a.targetId === plan.canaryTargetId));
+      let checkedAtClaim = true;
       while (remaining.length) {
         if (drain?.aborted && !controller.signal.aborted && job.deadline.getTime() > Date.now()) {
           // Shutting down: no action is reserved here, so yield instead of leaving it unknown.
@@ -78,6 +79,23 @@ export async function tick(service: Embermend, owner: string, signal: AbortSigna
         }
         if (combined.aborted) throw new DomainError('CAMPAIGN_INTERRUPTED_RECONCILE_IN_FLIGHT');
         const next = remaining.find(action => action.dependsOn.every(id => done.has(id))); if (!next) throw new DomainError('DEPENDENCY_NOT_READY');
+        if (!checkedAtClaim) {
+          // A campaign can run for hours. Before each further action the job's stored actor
+          // is checked again against the grants in force now, as it was when the job was
+          // claimed; nothing of the campaign is in flight at an action boundary.
+          let current: AuthorityDecision;
+          try { current = await authority(stored); } catch (error) {
+            if (!identityProviderUnavailable(error)) throw error;
+            logger.error('worker.authority_unavailable', { jobId: id, kind: job.kind, ...errorFields(error) });
+            await service.db.job.updateMany({ where: { id, status: 'running', leaseOwner: owner, leaseUntil: { gt: new Date() } }, data: { status: 'queued', availableAt: new Date(Date.now() + AUTHORITY_RETRY_MS), leaseOwner: null, leaseUntil: null, result: json({ state: 'awaiting-authority', completedActions: done.size }) } });
+            return true;
+          }
+          if (!current.allowed) { await audit(service.db, stored, 'job.authority-revoked', id, { kind: job.kind, reason: current.reason, completedActions: done.size }); throw new DomainError(current.reason); }
+          const removed = current.removed.filter(permission => actor.permissions.has(permission));
+          if (removed.length) await audit(service.db, stored, 'job.authority-narrowed', id, { kind: job.kind, removed });
+          actor = current.actor;
+        }
+        checkedAtClaim = false;
         let receipt: Receipt;
         try {
           receipt = await service.dispatchForJob(actor, plan.id, next.id, { jobId: id, owner });
@@ -87,8 +105,11 @@ export async function tick(service: Embermend, owner: string, signal: AbortSigna
           // wait so the same worker can process independent assessment jobs.
           // Resume the same job, with its original authority and deadline; the
           // normal admission path rechecks pause, policy and prior receipts.
-          if (!(error instanceof DomainError) || error.code !== 'ACTION_VERIFICATION_REQUIRED') throw error;
-          await service.db.job.updateMany({ where: { id, status: 'running', leaseOwner: owner, leaseUntil: { gt: new Date() } }, data: { status: 'queued', availableAt: new Date(Date.now() + 2000), leaseOwner: null, leaseUntil: null, error: error.code, result: json({ actionId: next.id, state: 'awaiting-verification' }) } });
+          // The same holds when the authority of whoever authorized the plan could not be
+          // read (identity provider outage): it is checked again shortly.
+          if (!(error instanceof DomainError) || !['ACTION_VERIFICATION_REQUIRED', 'AUTHORIZER_AUTHORITY_UNAVAILABLE'].includes(error.code)) throw error;
+          const waiting = error.code === 'ACTION_VERIFICATION_REQUIRED';
+          await service.db.job.updateMany({ where: { id, status: 'running', leaseOwner: owner, leaseUntil: { gt: new Date() } }, data: { status: 'queued', availableAt: new Date(Date.now() + (waiting ? 2000 : AUTHORITY_RETRY_MS)), leaseOwner: null, leaseUntil: null, error: error.code, result: json({ actionId: next.id, state: waiting ? 'awaiting-verification' : 'awaiting-authority' }) } });
           return true;
         }
         while ((['queued', 'running', 'unknown'].includes(receipt.state) || receipt.state === 'completed' && !receipt.ownershipReleased) && !(receipt.state === 'unknown' && receipt.ownershipReleased && receipt.result['ownershipSettled'] === true) && !combined.aborted) {

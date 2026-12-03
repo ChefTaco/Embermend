@@ -66,3 +66,31 @@ export function oathweaveRoleAuthority(lookup: AccountLookup, scopes: () => Role
 
 /** Accept stored authority as recorded. Only for tests that exercise one worker tick. */
 export const unverifiedStoredAuthority: StoredAuthority = stored => ({ allowed: true, actor: stored, removed: [] });
+
+/**
+ * What a subject may do now: the actor its one current grant makes it, or null without exactly
+ * one. Used for whoever authorized a plan, whose stored approval names only the subject.
+ */
+export type SubjectAuthority = (subject: string) => Actor | null | Promise<Actor | null>;
+export function grantSubjectAuthority(grants: Grants | (() => Grants)): (subject: string) => Actor | null {
+  const current = typeof grants === 'function' ? grants : (): Grants => grants;
+  return subject => {
+    const matching = current().filter(grant => grant.subject === subject);
+    const grant = matching.length === 1 ? matching[0] : undefined;
+    return grant ? { id: grant.subject, kind: grant.kind, scope: grant.scope, permissions: new Set<Permission>(grant.permissions) } : null;
+  };
+}
+/**
+ * With `EMBERMEND_AUTHORITY_SOURCE=oathweave`: a subject with a service grant is that service;
+ * any other subject is an operator with what its current Oathweave account and roles give, or
+ * null for a missing or disabled account or no mapped role. Throws (an `identity_unavailable`
+ * OathweaveError) when Oathweave cannot be read.
+ */
+export function oathweaveSubjectAuthority(lookup: AccountLookup, scopes: () => RoleScopes, serviceGrants: Grants | (() => Grants)): SubjectAuthority {
+  const services = grantSubjectAuthority(serviceGrants);
+  return async subject => {
+    const service = services(subject); if (service) return service;
+    const derived = roleAuthority(await lookup(subject), scopes());
+    return derived.ok ? { id: subject, kind: 'operator', scope: derived.scope, permissions: new Set<Permission>(derived.permissions) } : null;
+  };
+}

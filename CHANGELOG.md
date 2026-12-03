@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Security
+
+- An authorization is honoured only while whoever gave it still holds that authority. Before, an approval kept working after the approving operator's grant was removed or narrowed: dispatch checked the stored approval, never the approver. Now every dispatch (Magnus actions, repository changes, merges and artifact publication) reads the current grant, or in Oathweave role mode the current Oathweave account and roles, of the operator who approved the plan (`approve` over the plan's scope) or of whoever applied the standing policy (`execute` over it). Without it the action is refused with `AUTHORIZER_AUTHORITY_REVOKED` before anything reaches Magnus; a new approval by a current operator lets the plan continue. If the identity provider cannot be read, the action is refused with `AUTHORIZER_AUTHORITY_UNAVAILABLE` and a campaign goes back to the queue.
+- An operator's approval is usable for at most 24 hours. Before, it lasted as long as the decision asked, up to the plan's expiry, which has no upper bound. The new `EMBERMEND_APPROVAL_MAX_HOURS` (1 to 8760, default 24) sets the limit: a new approval is stored with an expiry no later than that, the operation sent to Magnus expires with it, and an approval stored by an earlier release stops being usable once it is older than the limit. Approvals younger than the limit are unaffected. A standing policy authorization still ends with its policy.
+- A running campaign checks its actor again before each further action. The worker checked the job's stored actor against current grants only when it claimed the job, so a campaign already running continued to its last action after the grant was removed. It now stops at the next action boundary (`ACTOR_GRANT_REVOKED`, `ACTOR_KIND_CHANGED` or `ACTOR_SCOPE_REVOKED`, audit `job.authority-revoked` with the number of completed actions), and goes back to the queue when the identity provider cannot be read.
+
+### Upgrade notes
+
+- Approvals: an approval given more than 24 hours ago stops working at the upgrade, and a plan whose window opens more than 24 hours after its approval needs approving again closer to the time. To keep longer approvals, set `EMBERMEND_APPROVAL_MAX_HOURS` to the same value on the API and the worker before upgrading. The `plan.approve` audit entry now records the stored expiry.
+- A plan approved by an operator who has since lost `approve` over its scope (grant removed or narrowed, or the Oathweave role removed) no longer dispatches; have a current operator approve it again.
+
 ## [0.7.2] - 2026-12-02
 
 Rebuild patch: the images carry OpenSSL 4.0.4. Runtime code is unchanged from 0.7.1. No migration.

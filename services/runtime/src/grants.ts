@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { z } from 'zod';
 import { grantsSchema, OathweaveDirectory, roleScopesSchema, type AccountLookup, type RoleScopes } from '@hivemagnus/embermend-integrations';
-import { grantAuthority, oathweaveRoleAuthority, type Grants, type StoredAuthority } from './authority.js';
+import { grantAuthority, grantSubjectAuthority, oathweaveRoleAuthority, oathweaveSubjectAuthority, type Grants, type StoredAuthority, type SubjectAuthority } from './authority.js';
 import { errorFields, logger } from './log.js';
 
 /** The identity grants in force now. */
@@ -83,6 +83,8 @@ export interface AuthorityConfig {
   roles?: { lookup: AccountLookup; scopes: () => RoleScopes };
   /** The worker's check of stored authority. */
   storedAuthority: StoredAuthority;
+  /** What a subject may do now; dispatch asks it about whoever authorized the plan. */
+  subjectAuthority: SubjectAuthority;
 }
 
 /** Role scopes from exactly one of `EMBERMEND_OATHWEAVE_ROLE_SCOPES` (fixed) or `EMBERMEND_OATHWEAVE_ROLE_SCOPES_FILE` (reloaded). */
@@ -104,11 +106,11 @@ export function authorityFromEnv(env: AuthorityEnv, lookup?: AccountLookup): Aut
   const source = z.enum(['grants', 'oathweave']).default('grants').parse(env.EMBERMEND_AUTHORITY_SOURCE || undefined);
   if (source === 'grants') {
     const grants = grantsFromEnv(env);
-    return { source, grants, storedAuthority: grantAuthority(grants) };
+    return { source, grants, storedAuthority: grantAuthority(grants), subjectAuthority: grantSubjectAuthority(grants) };
   }
   const settings = roleEnvSchema.parse(env);
   const scopes = roleScopesFromEnv(settings);
   const grants = grantsFromEnv(env, { servicesOnly: true, optional: true });
   const accounts = lookup ?? new OathweaveDirectory({ apiUrl: settings.EMBERMEND_OATHWEAVE_API_URL, tokenUrl: settings.EMBERMEND_OATHWEAVE_TOKEN_URL, clientId: settings.EMBERMEND_OATHWEAVE_CLIENT_ID, clientSecret: settings.EMBERMEND_OATHWEAVE_CLIENT_SECRET, cacheMs: settings.EMBERMEND_OATHWEAVE_DIRECTORY_CACHE_MS }).lookup;
-  return { source, grants, roles: { lookup: accounts, scopes }, storedAuthority: oathweaveRoleAuthority(accounts, scopes, grants) };
+  return { source, grants, roles: { lookup: accounts, scopes }, storedAuthority: oathweaveRoleAuthority(accounts, scopes, grants), subjectAuthority: oathweaveSubjectAuthority(accounts, scopes, grants) };
 }
