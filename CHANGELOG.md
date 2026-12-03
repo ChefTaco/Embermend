@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-03
+
+Security release: authority is checked again at dispatch, an operator's approval is usable for at most 72 hours (`EMBERMEND_APPROVAL_MAX_HOURS`), a grants file that stops loading fails closed after a grace period (`EMBERMEND_AUTHORITY_RELOAD_GRACE_SECONDS`), a service cannot validate its own work, and one vulnerability assessment result creates a bounded number of findings. The API can also serve TLS itself. Adds migration `20261203000000_ingesting_actor` (suite upgrades need `--allow-migrations`); read the upgrade notes before upgrading.
+
 ### Added
 
 - The API can serve TLS itself. With `EMBERMEND_TLS_CERT_FILE` and `EMBERMEND_TLS_KEY_FILE` (set together) it serves HTTPS on `EMBERMEND_BIND`, and the container health check probes it over TLS. Without them nothing changes: plain HTTP on `EMBERMEND_BIND`, `127.0.0.1` unless set. When `EMBERMEND_BIND` puts plain HTTP on an address beyond loopback, as a Hive suite does behind its ingress, the API now logs `api.cleartext_listener` at startup. See [API listener](docs/OPERATIONS.md#api-listener).
