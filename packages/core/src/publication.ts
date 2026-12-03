@@ -1,14 +1,16 @@
-import { buildSchema, entitySchema, evidenceSchema, type Action, type Plan } from '@hivemagnus/embermend-contracts';
+import { buildSchema, entitySchema, evidenceSchema, type Action, type Actor, type Plan } from '@hivemagnus/embermend-contracts';
 import { within, type Transaction } from '@hivemagnus/embermend-store';
 import { type PublicationDescriptor } from '@hivemagnus/embermend-integrations';
 import { DomainError } from './authorization.js';
 
-export async function admitPublication(tx: Transaction, plan: Plan, action: Action, expected: PublicationDescriptor): Promise<void> {
+export async function admitPublication(tx: Transaction, plan: Plan, action: Action, expected: PublicationDescriptor, executor?: Actor): Promise<void> {
   const branch = action.preconditions['branch']; if (typeof branch !== 'string') throw new DomainError('PUBLICATION_SOURCE_BRANCH_REQUIRED');
   if (action.version !== 'artifact-publish.v1' || action.parameters['artifactId'] !== expected.artifactId || action.parameters['digest'] !== expected.artifactDigest || action.parameters['destinationId'] !== expected.destinationId) throw new DomainError('PUBLICATION_PARAMETERS_CHANGED');
   const row = await tx.entity.findUnique({ where: { id: expected.artifactId } }); const artifact = row ? entitySchema.parse(row.data) : null;
   if (!artifact || artifact.kind !== 'artifact' || !within(plan.scope, artifact.scope) || artifact.digest !== expected.artifactDigest || artifact.image !== expected.imageRef || artifact.provenance.assurance !== 'established' || !artifact.provenance.evidenceIds.includes(expected.reviewEvidenceId) || !plan.evidenceIds.includes(expected.reviewEvidenceId) || !artifact.buildRunId) throw new DomainError('REVIEWED_PUBLICATION_ARTIFACT_REQUIRED');
   const proofRow = await tx.evidence.findUnique({ where: { id: expected.reviewEvidenceId } }); const proof = proofRow ? evidenceSchema.parse(proofRow.data) : null;
+  // A review the executor ingested itself, as a service, cannot attest its own publication.
+  if (proofRow && executor && executor.kind !== 'operator' && proofRow.ingestedBy === executor.id) throw new DomainError('VERIFIED_PUBLICATION_ATTESTATION_REQUIRED');
   if (!proof || !within(plan.scope, proof.scope) || proof.source === 'ai-scanner' || proof.subjectId !== artifact.id || proof.content['archiveDigest'] !== expected.archiveDigest || proof.content['artifactDigest'] !== artifact.digest || proof.content['imageRef'] !== artifact.image || proof.content['buildVerified'] !== true || proof.content['attestationVerified'] !== true) throw new DomainError('VERIFIED_PUBLICATION_ATTESTATION_REQUIRED');
   const sourceCommits: string[] = [];
   for (const id of artifact.sourceRevisionIds) {

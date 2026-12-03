@@ -1,9 +1,9 @@
-import { entitySchema, evidenceSchema, type Action, type Plan } from '@hivemagnus/embermend-contracts';
+import { entitySchema, evidenceSchema, type Action, type Actor, type Plan } from '@hivemagnus/embermend-contracts';
 import { within, type Transaction } from '@hivemagnus/embermend-store';
 import { DomainError } from './authorization.js';
 
 /** A digest approval cannot invent a deployment or establish artifact provenance. */
-export async function admitDeployment(tx: Transaction, plan: Plan, action: Action): Promise<void> {
+export async function admitDeployment(tx: Transaction, plan: Plan, action: Action, executor?: Actor): Promise<void> {
   if (action.version !== 'compose-deploy.v1') return;
   const deploymentId = action.parameters['deploymentId']; const artifactDigest = action.parameters['artifactDigest'];
   if (typeof deploymentId !== 'string' || typeof artifactDigest !== 'string') throw new DomainError('DEPLOYMENT_PARAMETERS_REQUIRED');
@@ -21,6 +21,8 @@ export async function admitDeployment(tx: Transaction, plan: Plan, action: Actio
     let verified = false;
     for (const evidenceId of artifact.provenance.evidenceIds) {
       const evidenceRow = await tx.evidence.findUnique({ where: { id: evidenceId } }); const evidence = evidenceRow ? evidenceSchema.parse(evidenceRow.data) : null;
+      // Build evidence the executor ingested itself, as a service, proves nothing about its own deployment.
+      if (evidenceRow && executor && executor.kind !== 'operator' && evidenceRow.ingestedBy === executor.id) continue;
       if (evidence && within(plan.scope, evidence.scope) && evidence.subjectId === artifact.id && evidence.source !== 'ai-scanner' && evidence.content['artifactDigest'] === artifactDigest && evidence.content['imageRef'] === artifact.image && evidence.content['sourceCommit'] === source.commit && evidence.content['buildVerified'] === true) verified = true;
     }
     if (!verified) throw new DomainError('ARTIFACT_BUILD_EVIDENCE_REQUIRED');

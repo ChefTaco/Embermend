@@ -16,6 +16,22 @@ permission afterward. Creating or starting remediation, writing a branch, merge,
 artifact publication, deployment, exception acceptance and recovery require their
 own permissions and matching authorization. A role name alone grants none of them.
 
+A service cannot validate its own work. A coordinator or integration grant that holds
+`ingest` together with `propose`, `execute` or `publish-explanation` still loads (log
+`grants.self_validating_service_grant`), but its principal is refused at sign-in with
+`SERVICE_CANNOT_VALIDATE_ITS_OWN_EVIDENCE`, whatever its grant is called and whatever one
+token asks for. Give the service that proposes and runs plans and the service that
+ingests evidence and verifications separate subjects, as a suite installation does
+(`embermend-coordinator` and `embermend-verifier`). Operators are people and may hold
+both. Embermend records the authenticated actor that ingested every evidence and
+verification record. At dispatch, a verification, or the evidence it rests on, that
+the executing service ingested itself is refused (`VERIFICATION_NOT_INDEPENDENT_OF_EXECUTOR`),
+and the same holds for the recovery, build and publication evidence a plan relies on;
+an owner-settlement review must have been ingested by an operator. The `source` label
+and the `independent` flag inside a record are written by its sender and decide none of
+this. Records stored before the ingesting actor was recorded are judged by the earlier
+rules.
+
 `audit:read` (`embermend:audit:read` on the token) allows the audit export at
 `/api/v1/audit/export` and nothing else. Grant it to the Cindertrace collector's
 service account, which then reads every installation, and to an operator only
@@ -27,8 +43,22 @@ exactly one of `EMBERMEND_IDENTITY_GRANTS` (a JSON array fixed at startup) or
 processes). A grants file is checked for changes at most every two seconds, so onboarding,
 narrowing or revoking a subject takes effect within seconds without a restart (log
 `grants.reloaded`). Replace it atomically (write a temporary file, then rename it). The file
-must be valid at startup; a later invalid version is logged as `grants.reload_failed` and
-the last valid grants stay in force until a valid file replaces it. With the environment
+must be valid at startup. A later version that cannot be loaded (invalid, unreadable or
+missing) is logged as `grants.reload_failed`, and the last valid grants stay in force for
+a grace period only: `EMBERMEND_AUTHORITY_RELOAD_GRACE_SECONDS` (0 to 86400, default 300;
+set the same value on the API and the worker). During the grace period `/health/ready`
+answers `degraded` (still 200) with the check `authority-reload` down. If no valid file
+has replaced the bad one by the end of it, the old grants are no longer used (log
+`grants.reload_failed_closed`): the API answers `503 IDENTITY_PROVIDER_UNAVAILABLE` to
+every request and `/health/ready` answers 503 with the check `authority` down, and the
+worker puts jobs back in the queue instead of running or failing them (log
+`worker.authority_unavailable`); a job's deadline still applies. A valid file restores
+service at the next check. This way a grants file edited to revoke someone cannot keep
+the revoked grant in force indefinitely because the new version has a mistake in it.
+The role scopes file of Oathweave role mode (`EMBERMEND_OATHWEAVE_ROLE_SCOPES_FILE`)
+follows the same rule, with the log names `role_scopes.reload_failed` and
+`role_scopes.reload_failed_closed`. Embermend has no metrics endpoint; alert on the
+readiness status or on those log events. With the environment
 variable, apply changes through the owning installer and verify the effective environments;
 restarting an already created container does not reload its Compose environment file.
 The worker checks each queued job and scheduled delivery against the grants in force at
@@ -39,7 +69,52 @@ scheduled occurrence is blocked (audit `schedule.blocked` with the same reason) 
 an operator re-creates the schedule. Narrowed permissions are intersected with the
 grant (audit `job.authority-narrowed` or `schedule.authority-narrowed`), so work
 continues only while it still holds the permission its normal admission requires.
+A running campaign is checked the same way again before each further action, so a
+grant removed while it runs stops it at the next action boundary (the audit entry
+names how many actions had completed).
+
+An authorization is honoured only while whoever gave it still holds that authority.
+At every dispatch Embermend reads the current grant (or, in Oathweave role mode, the
+current Oathweave account and roles) of the operator who approved the plan, who must
+still hold `approve` over the plan's scope, or of whoever applied a standing policy,
+who must still hold `execute` over it. Otherwise the action is refused with
+`AUTHORIZER_AUTHORITY_REVOKED` and nothing is sent to Magnus; a new approval by a
+current operator lets the plan continue. When the identity provider cannot be read,
+the action is refused with `AUTHORIZER_AUTHORITY_UNAVAILABLE` and a campaign goes
+back to the queue to try again.
+
+An operator's approval is usable for at most `EMBERMEND_APPROVAL_MAX_HOURS` (1 to
+8760, default 72) after it was given, whatever expiry was asked for and however long
+the plan's own window is; set the same value on the API and the worker. The operation
+sent to Magnus expires with the approval. A plan whose window opens later than that
+after the approval needs approving again closer to the time, or a longer setting. A
+standing policy authorization is not bounded by this setting: it ends with its policy.
 Production mutation policies stay disabled until explicitly authorized.
+
+## API listener
+
+The API serves TLS, or it stays on loopback. With `EMBERMEND_TLS_CERT_FILE` and
+`EMBERMEND_TLS_KEY_FILE` (PEM files, set together, read at startup; TLS 1.2 or later) it
+serves HTTPS on `EMBERMEND_BIND`. Without them it serves plain HTTP on `EMBERMEND_BIND`,
+which is `127.0.0.1` unless set. The container health check follows whichever is in use.
+
+Plain HTTP beyond loopback happens only when `EMBERMEND_BIND` names such an address
+explicitly, and the API then logs `api.cleartext_listener` at startup. A Hive suite does
+this on purpose (`EMBERMEND_BIND=0.0.0.0`): its ingress terminates TLS and reaches the
+API over a private container network that nothing else joins. Every request carries a
+bearer token, so do not publish that port or attach other workloads to that network;
+anywhere else, configure the certificate.
+
+## Vulnerability result limits
+
+A vulnerability assessment result comes from the assessed host. One result creates at
+most 2000 findings from at most 2000 advisories, with at most 100 packages and 100 CVEs
+for each advisory, keeping the most severe advisories when it is cut, and at most 1000
+of its CVEs are looked up in the threat feeds. When a limit is reached the findings'
+coverage is `partial` with failures named `vulnerability-result-limit:…`, the job result
+has the dropped counts under `limited`, and the worker logs
+`vulnerabilities.result_limited`. Treat such a result as a reason to look at the host:
+an ordinary host reports a few hundred advisories at most.
 
 ## Operator authority from Oathweave roles
 

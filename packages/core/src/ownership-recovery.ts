@@ -28,4 +28,7 @@ export async function admitOwnershipRecovery(tx: Transaction, plan: Plan, action
   }
   const ingestion = await tx.audit.findFirst({ where: { operation: 'evidence.ingested', subjectId: evidence.id }, orderBy: { createdAt: 'asc' } });
   if (!ingestion) throw new DomainError('INDEPENDENT_OWNER_REVIEW_REQUIRED');
+  // The label `operator-technical-review` is written by the sender. Where the ingesting
+  // actor was recorded, it must have been an operator.
+  if (row?.ingestedBy && row.ingestedByKind !== 'operator') throw new DomainError('INDEPENDENT_OWNER_REVIEW_REQUIRED');
 }

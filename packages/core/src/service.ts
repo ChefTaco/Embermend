@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { z } from 'zod';
-import { entitySchema, evidenceSchema, findingSchema, occurrenceSchema, planSchema, policySchema, decisionSchema, verificationSchema, exceptionSchema, receiptSchema, profileSchema, assessmentRequestSchema, vulnerabilityAssessmentSchema, scanRequestSchema, sourceRequestSchema, preparationSchema, preparationResultSchema, scopeSchema, type Actor, type Entity, type Plan, type Action, type OperationRequest, type Receipt, type ScanRequest, type Preparation, type SourceRequest, type Finding, type Evidence, type Occurrence } from '@hivemagnus/embermend-contracts';
+import { entitySchema, evidenceSchema, findingSchema, occurrenceSchema, planSchema, policySchema, decisionSchema, verificationSchema, exceptionSchema, receiptSchema, profileSchema, assessmentRequestSchema, vulnerabilityAssessmentSchema, scanRequestSchema, sourceRequestSchema, preparationSchema, preparationResultSchema, scopeSchema, type Actor, type Entity, type Permission, type Plan, type Action, type OperationRequest, type Receipt, type ScanRequest, type Preparation, type SourceRequest, type Finding, type Evidence, type Occurrence } from '@hivemagnus/embermend-contracts';
 import { audit, digest, enqueue, json, lock, within, Prisma, type Database, type Transaction } from '@hivemagnus/embermend-store';
 import { redactObject, redact, IntegrationError, githubMergeOperationSchema, publicationDescriptorSchema, publicationResultSchema, type ArtifactPublisher, type PublicationDescriptor, type GitHubMergeOperation, type Magnus, type GitHubClient } from '@hivemagnus/embermend-integrations';
 import { matchesPath, safePath } from '@hivemagnus/embermend-scanner';
@@ -29,15 +29,75 @@ export interface TimelineEntry {
 }
 const remediationBranch = (preparationId: string): string => `embermend/${preparationId.replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 100)}`;
 
+/**
+ * True when a stored evidence or verification record was ingested by `party` itself, as a
+ * service. An operator may record what it reviewed for a plan it also runs; a coordinator or
+ * integration may not vouch for its own work. Records stored before the ingesting actor was
+ * recorded (null) are not judged here.
+ */
+export function ownRecord(record: { ingestedBy: string | null; ingestedByKind: string | null }, party: Actor): boolean {
+  return party.kind !== 'operator' && record.ingestedBy !== null && record.ingestedBy === party.id;
+}
+
 function findingEvidenceScope(finding: Finding, evidence: Evidence, subjectId: string): boolean {
   return within(finding.scope, evidence.scope) || (['code', 'credential-exposure'].includes(finding.kind) && finding.scope.targetIds.length === 0 && finding.scope.installationId === evidence.scope.installationId && evidence.scope.applicationIds.every(id => finding.scope.applicationIds.includes(id)) && evidence.subjectId === subjectId);
 }
+
+/**
+ * What a subject may do now, as the identity grants (or Oathweave roles) in force say: the actor
+ * a new request from it could at most be, or null when it holds nothing. It may throw when the
+ * current authority cannot be read; the dispatch that asked is then refused.
+ */
+export type CurrentAuthority = (subject: string) => Actor | null | Promise<Actor | null>;
+/** The longest an operator's approval stays usable unless `maxApprovalMs` says otherwise: 72 hours. */
+export const DEFAULT_MAX_APPROVAL_MS = 72 * 3600 * 1000;
+export interface EmbermendOptions {
+  /**
+   * Checked at every dispatch for whoever authorized the plan. Without it (tests, embedding)
+   * an authorization is honoured for as long as it is stored.
+   */
+  currentAuthority?: CurrentAuthority;
+  /** An operator's approval is usable for at most this long after it was given. */
+  maxApprovalMs?: number;
+}
+interface StoredAuthorization { id: string; actorId: string; kind: string; expiresAt: Date; createdAt: Date }
 
 export class Embermend {
   private readonly dispatchJob = new AsyncLocalStorage<{ jobId: string; owner: string }>();
   public readonly records: Records;
   public readonly builds: Builds;
-  constructor(public readonly db: Database, public readonly magnus: Magnus, public readonly github?: GitHubClient, public readonly publisher?: ArtifactPublisher) { this.records = new Records(db); this.builds = new Builds(db, github); }
+  private readonly currentAuthority: CurrentAuthority | undefined;
+  public readonly maxApprovalMs: number;
+  constructor(public readonly db: Database, public readonly magnus: Magnus, public readonly github?: GitHubClient, public readonly publisher?: ArtifactPublisher, options: EmbermendOptions = {}) {
+    this.records = new Records(db); this.builds = new Builds(db, github);
+    this.currentAuthority = options.currentAuthority; this.maxApprovalMs = options.maxApprovalMs ?? DEFAULT_MAX_APPROVAL_MS;
+    if (!Number.isFinite(this.maxApprovalMs) || this.maxApprovalMs < 60000) throw new RangeError('maxApprovalMs must be at least one minute');
+  }
+  /**
+   * The stored authorizations a dispatch may use now: not revoked, not expired, and, for an
+   * operator's approval, given no longer ago than the approval lifetime allows. The last part
+   * also bounds approvals stored before the lifetime existed.
+   */
+  private usableAuthorization(now = new Date()): Prisma.AuthorizationWhereInput {
+    return { revoked: false, expiresAt: { gt: now }, OR: [{ kind: { not: 'explicit' } }, { createdAt: { gt: new Date(now.getTime() - this.maxApprovalMs) } }] };
+  }
+  /** When this authorization stops being usable. */
+  private authorizationEnd(authorization: StoredAuthorization): number {
+    return authorization.kind === 'explicit' ? Math.min(authorization.expiresAt.getTime(), authorization.createdAt.getTime() + this.maxApprovalMs) : authorization.expiresAt.getTime();
+  }
+  /**
+   * An authorization is only as good as the authority of whoever gave it: the operator who
+   * approved must still hold `approve` over the plan, and whoever applied a standing policy must
+   * still hold `execute` over it, under the grants in force now. A removed or narrowed grant
+   * therefore stops the plan at its next action.
+   */
+  private async requireAuthorizer(authorization: StoredAuthorization, plan: Plan): Promise<void> {
+    if (!this.currentAuthority) return;
+    let current: Actor | null;
+    try { current = await this.currentAuthority(authorization.actorId); } catch { throw new DomainError('AUTHORIZER_AUTHORITY_UNAVAILABLE', 503); }
+    const permission: Permission = authorization.kind === 'explicit' ? 'approve' : 'execute';
+    try { if (!current || current.id !== authorization.actorId) throw new DomainError('AUTHORIZER_AUTHORITY_REVOKED'); requirePermission(current, permission, plan.scope); } catch { throw new DomainError('AUTHORIZER_AUTHORITY_REVOKED'); }
+  }
   async entity(actor: Actor, input: unknown): Promise<Entity> {
     const value = entitySchema.parse(input);
     if (Date.parse(value.provenance.observedAt) > Date.now() + 120000) throw new DomainError('FUTURE_INVENTORY_PROVENANCE');
@@ -80,7 +140,8 @@ export class Embermend {
     await this.db.$transaction(async tx => {
       const existing = await tx.evidence.findUnique({ where: { id: value.id } });
       if (existing && digest(existing.data) !== digest(sanitized)) throw new DomainError('IMMUTABLE_EVIDENCE_CONFLICT');
-      if (!existing) await tx.evidence.create({ data: { id: value.id, installationId: value.scope.installationId, subjectId: value.subjectId, digest: sanitized.digest, data: json(sanitized) } });
+      // The record's own `source` is whatever the sender wrote; the ingesting actor is who it was.
+      if (!existing) await tx.evidence.create({ data: { id: value.id, installationId: value.scope.installationId, subjectId: value.subjectId, digest: sanitized.digest, data: json(sanitized), ingestedBy: actor.id, ingestedByKind: actor.kind } });
       await audit(tx, actor, 'evidence.ingested', value.id);
     }); return value.id;
   }
@@ -216,8 +277,10 @@ export class Embermend {
       await this.requirePublication(tx, plan);
       await tx.authorization.updateMany({ where: { planId: plan.id }, data: { revoked: true } });
       const id = randomUUID();
-      if (decision.decision === 'approve') await tx.authorization.create({ data: { id, planId: plan.id, revision: plan.revision, digest: decision.digest, actorId: actor.id, kind: 'explicit', expiresAt: new Date(decision.expiresAt) } });
-      await tx.plan.update({ where: { id: plan.id }, data: { status: decision.decision === 'approve' ? 'authorized' : 'rejected' } }); await audit(tx, actor, `plan.${decision.decision}`, plan.id, { decisionId: id, revision: plan.revision }); return id;
+      // An approval never outlives the approval lifetime, whatever the plan's own window is.
+      const approvalEnd = new Date(Math.min(Date.parse(decision.expiresAt), Date.now() + this.maxApprovalMs));
+      if (decision.decision === 'approve') await tx.authorization.create({ data: { id, planId: plan.id, revision: plan.revision, digest: decision.digest, actorId: actor.id, kind: 'explicit', expiresAt: approvalEnd } });
+      await tx.plan.update({ where: { id: plan.id }, data: { status: decision.decision === 'approve' ? 'authorized' : 'rejected' } }); await audit(tx, actor, `plan.${decision.decision}`, plan.id, { decisionId: id, revision: plan.revision, ...(decision.decision === 'approve' ? { expiresAt: approvalEnd.toISOString() } : {}) }); return id;
     });
   }
   private async requirePublication(tx: Transaction, plan: Plan): Promise<void> {
@@ -230,7 +293,7 @@ export class Embermend {
       const row = await tx.policy.findUnique({ where: { id: policyId } }); if (!row) throw new DomainError('POLICY_NOT_FOUND');
       const policy = policySchema.parse(row.data); const targets = [];
       for (const action of plan.actions) { const row = await tx.entity.findUnique({ where: { id: action.targetId } }); if (row) targets.push(entitySchema.parse(row.data)); }
-      if (!policyCovers(policy, plan, targets, new Date(), await this.recoveryEvidence(tx, plan))) throw new DomainError('STANDING_POLICY_DOES_NOT_COVER_PLAN');
+      if (!policyCovers(policy, plan, targets, new Date(), await this.recoveryEvidence(tx, actor, plan))) throw new DomainError('STANDING_POLICY_DOES_NOT_COVER_PLAN');
       const id = randomUUID(); await tx.authorization.create({ data: { id, planId, revision: plan.revision, digest: digest(plan), actorId: actor.id, kind: 'policy', policyId, policyRevision: policy.revision, expiresAt: new Date(Math.min(Date.parse(plan.expiresAt), Date.parse(policy.expiresAt))) } });
       await tx.plan.update({ where: { id: planId }, data: { status: 'authorized' } }); await audit(tx, actor, 'plan.policy-authorized', planId, { authorizationId: id, policyId, policyRevision: policy.revision }); return id;
     });
@@ -275,18 +338,19 @@ export class Embermend {
       await this.requireDispatchJob(tx, plan);
       const current = await this.planIn(tx, actor, plan.id); if (digest(current) !== digest(plan)) throw new DomainError('STALE_PLAN');
       await this.requirePublication(tx, plan);
-      await admitDeployment(tx, plan, action);
+      await admitDeployment(tx, plan, action, actor);
       const campaign = await tx.campaign.findUnique({ where: { id: plan.campaignId } });
       if (!campaign || campaign.paused) throw new DomainError('CAMPAIGN_PAUSED');
       if (Date.parse(plan.notBefore) > Date.now() || Date.parse(plan.expiresAt) <= Date.now()) throw new DomainError('OUTSIDE_EXECUTION_WINDOW');
-      const authorization = await tx.authorization.findFirst({ where: { planId: plan.id, revision: plan.revision, digest: digest(plan), revoked: false, expiresAt: { gt: new Date() } }, orderBy: { createdAt: 'desc' } });
+      const authorization = await tx.authorization.findFirst({ where: { planId: plan.id, revision: plan.revision, digest: digest(plan), ...this.usableAuthorization() }, orderBy: { createdAt: 'desc' } });
       if (!authorization) throw new DomainError('CURRENT_AUTHORIZATION_REQUIRED');
+      await this.requireAuthorizer(authorization, plan);
       await admitOwnershipRecovery(tx, plan, action, authorization.kind === 'explicit' ? authorization.actorId : null);
       if (authorization.policyId) {
         const row = await tx.policy.findUnique({ where: { id: authorization.policyId } });
         const policy = row ? policySchema.parse(row.data) : null;
         const allTargets = (await tx.entity.findMany({ where: { id: { in: plan.actions.map(value => value.targetId) } } })).map(row => entitySchema.parse(row.data));
-        if (!policy || policy.revision !== authorization.policyRevision || !policyCovers(policy, plan, allTargets, new Date(), await this.recoveryEvidence(tx, plan))) throw new DomainError('POLICY_CHANGED');
+        if (!policy || policy.revision !== authorization.policyRevision || !policyCovers(policy, plan, allTargets, new Date(), await this.recoveryEvidence(tx, actor, plan))) throw new DomainError('POLICY_CHANGED');
       }
       const existing = await tx.execution.findUnique({ where: { planId_revision_actionId: { planId: plan.id, revision: plan.revision, actionId } } });
       if (existing) return existing;
@@ -294,7 +358,7 @@ export class Embermend {
         const prior = await tx.execution.findUnique({ where: { planId_revision_actionId: { planId: plan.id, revision: plan.revision, actionId: dependency } } });
         const dependencyAction = plan.actions.find(candidate => candidate.id === dependency);
         if (!prior || !dependencyAction || prior.state !== 'completed' || !prior.receipt || !receiptSchema.parse(prior.receipt).ownershipReleased) throw new DomainError('DEPENDENCY_NOT_VERIFIED');
-        await this.requireActionVerifications(tx, dependencyAction, prior.createdAt);
+        await this.requireActionVerifications(tx, actor, dependencyAction, prior.createdAt);
       }
       const unresolved = await tx.execution.count({ where: { planId: plan.id, state: { in: ['unknown', 'failed'] } } });
       if (unresolved) throw new DomainError('CAMPAIGN_STOP_CONDITION');
@@ -304,12 +368,12 @@ export class Embermend {
         for (const operation of canary) {
           const canaryAction = plan.actions.find(candidate => candidate.id === operation.actionId);
           if (!canaryAction) throw new DomainError('CANARY_ACTION_MISSING');
-          await this.requireActionVerifications(tx, canaryAction, operation.createdAt);
+          await this.requireActionVerifications(tx, actor, canaryAction, operation.createdAt);
         }
       }
       const running = await tx.execution.count({ where: { planId: plan.id, state: { in: ['queued', 'running'] } } }); if (running >= plan.maxUnavailable) throw new DomainError('DISRUPTION_LIMIT');
       const id = randomUUID();
-      const request: OperationRequest = { operationId: id, planId: plan.id, planRevision: plan.revision, planDigest: digest(plan), action, installationId: target.magnusInstallationId, authorizationRef: authorization.id, expiresAt: new Date(Math.min(Date.parse(plan.expiresAt), authorization.expiresAt.getTime())).toISOString() };
+      const request: OperationRequest = { operationId: id, planId: plan.id, planRevision: plan.revision, planDigest: digest(plan), action, installationId: target.magnusInstallationId, authorizationRef: authorization.id, expiresAt: new Date(Math.min(Date.parse(plan.expiresAt), this.authorizationEnd(authorization))).toISOString() };
       await audit(tx, actor, 'execution.reserved', id, { planId, actionId, requestDigest: digest(request) });
       return tx.execution.create({ data: { id, planId: plan.id, revision: plan.revision, actionId, targetId: action.targetId, requestDigest: digest(request), request: json(request), state: 'queued', dispatchGeneration: campaign.generation } });
     });
@@ -322,16 +386,18 @@ export class Embermend {
       await lock(tx, `authority:${actor.scope.installationId}`); await lock(tx, `campaign:${plan.campaignId}`); await lock(tx, `plan:${plan.id}`);
       await this.requireDispatchJob(tx, plan);
       const campaign = await tx.campaign.findUnique({ where: { id: plan.campaignId } }); const current = await this.planIn(tx, actor, plan.id);
-      const authorization = await tx.authorization.findFirst({ where: { id: z.object({ authorizationRef: z.string() }).parse(execution.request).authorizationRef, revoked: false, expiresAt: { gt: new Date() } } });
+      const authorization = await tx.authorization.findFirst({ where: { id: z.object({ authorizationRef: z.string() }).parse(execution.request).authorizationRef, ...this.usableAuthorization() } });
       if (!campaign || campaign.paused || campaign.generation !== execution.dispatchGeneration || digest(current) !== digest(plan) || !authorization) throw new DomainError('DISPATCH_REVOKED_RECONCILE_ORIGINAL');
+      // The reservation is already recorded as unknown: a lost or unreadable authority stops it here, before Magnus is asked.
+      try { await this.requireAuthorizer(authorization, plan); } catch { throw new DomainError('DISPATCH_REVOKED_RECONCILE_ORIGINAL'); }
       if (Date.parse(plan.notBefore) > Date.now() || Date.parse(plan.expiresAt) <= Date.now()) throw new DomainError('EXECUTION_WINDOW_CHANGED');
       if (authorization.policyId) {
         const row = await tx.policy.findUnique({ where: { id: authorization.policyId } });
         const policy = row ? policySchema.parse(row.data) : null;
         const targets = (await tx.entity.findMany({ where: { id: { in: plan.actions.map(item => item.targetId) } } })).map(item => entitySchema.parse(item.data));
-        if (!policy || policy.revision !== authorization.policyRevision || !policyCovers(policy, plan, targets, new Date(), await this.recoveryEvidence(tx, plan))) throw new DomainError('POLICY_CHANGED_BEFORE_DISPATCH');
+        if (!policy || policy.revision !== authorization.policyRevision || !policyCovers(policy, plan, targets, new Date(), await this.recoveryEvidence(tx, actor, plan))) throw new DomainError('POLICY_CHANGED_BEFORE_DISPATCH');
       }
-      await admitDeployment(tx, plan, action);
+      await admitDeployment(tx, plan, action, actor);
       await admitOwnershipRecovery(tx, plan, action, authorization.kind === 'explicit' ? authorization.actorId : null);
       const request = z.object({ operationId: z.string() }).passthrough().parse(execution.request);
       let receipt: Receipt;
@@ -361,19 +427,23 @@ export class Embermend {
     const payload = z.object({ planId: z.string(), revision: z.number().int(), scope: scopeSchema }).strict().parse(job.payload);
     if (payload.planId !== plan.id || payload.revision !== plan.revision || digest(payload.scope) !== digest(plan.scope)) throw new DomainError('CAMPAIGN_JOB_BINDING_CHANGED');
   }
-  private async requireActionVerifications(tx: Transaction, action: import('@hivemagnus/embermend-contracts').Action, after: Date): Promise<void> {
+  private async requireActionVerifications(tx: Transaction, executor: Actor, action: import('@hivemagnus/embermend-contracts').Action, after: Date): Promise<void> {
     for (const id of action.verificationIds) {
       const row = await tx.verification.findUnique({ where: { id } });
       if (!row) throw new DomainError('ACTION_VERIFICATION_REQUIRED');
       const verification = verificationSchema.parse(row.data);
+      // Whoever runs the plan cannot also be the one who says its action worked. This is decided
+      // by the recorded ingesting actor, not by the `independent` flag the sender set.
+      if (ownRecord(row, executor)) throw new DomainError('VERIFICATION_NOT_INDEPENDENT_OF_EXECUTOR');
+      for (const evidenceId of verification.evidenceIds) { const evidence = await tx.evidence.findUnique({ where: { id: evidenceId }, select: { ingestedBy: true, ingestedByKind: true } }); if (evidence && ownRecord(evidence, executor)) throw new DomainError('VERIFICATION_NOT_INDEPENDENT_OF_EXECUTOR'); }
       if (verification.targetId !== action.targetId || verification.result !== 'pass' || !verification.healthPassed || !verification.independent || verification.coverage.status !== 'complete' || Date.parse(verification.observedAt) < after.getTime()) throw new DomainError('ACTION_VERIFICATION_REQUIRED');
     }
   }
-  private async recoveryEvidence(tx: Transaction, plan: Plan): Promise<Set<string>> {
+  private async recoveryEvidence(tx: Transaction, executor: Actor, plan: Plan): Promise<Set<string>> {
     const verified = new Set<string>();
     for (const action of plan.actions) {
       const reference = action.preconditions['recoveryEvidenceId']; if (typeof reference !== 'string') continue;
-      const row = await tx.evidence.findUnique({ where: { id: reference } }); if (!row) continue;
+      const row = await tx.evidence.findUnique({ where: { id: reference } }); if (!row || ownRecord(row, executor)) continue;
       const evidence = evidenceSchema.parse(row.data);
       if (within(plan.scope, evidence.scope) && evidence.subjectId === action.targetId && evidence.source !== 'ai-scanner' && evidence.method === 'recovery-check.v1' && Date.now() - Date.parse(evidence.observedAt) <= 900000 && evidence.content['recoveryVerified'] === true && evidence.content['actionVersion'] === action.version && evidence.content['beforeDigest'] === action.parameters['beforeDigest']) verified.add(action.id);
     }
@@ -453,7 +523,7 @@ export class Embermend {
       await admitRuntimeArtifact(tx, actor, finding, verification);
       const next = verifiedOccurrence(finding, previous, verification, evidence);
       const existing = await tx.verification.findUnique({ where: { id: verification.id } }); if (existing && digest(existing.data) !== digest(verification)) throw new DomainError('VERIFICATION_IDENTITY_CONFLICT');
-      if (!existing) await tx.verification.create({ data: { id: verification.id, occurrenceId: previous.id, data: json(verification) } });
+      if (!existing) await tx.verification.create({ data: { id: verification.id, occurrenceId: previous.id, data: json(verification), ingestedBy: actor.id, ingestedByKind: actor.kind } });
       if (verification.result === 'fail') {
         for (const row of await tx.plan.findMany({ where: { installationId: finding.scope.installationId } })) {
           const revision = await tx.planRevision.findUnique({ where: { planId_revision: { planId: row.id, revision: row.currentRevision } } });
@@ -627,12 +697,13 @@ export class Embermend {
       const current = await this.planIn(tx, actor, plan.id); if (digest(current) !== digest(plan)) throw new DomainError('PLAN_CHANGED'); await this.requirePublication(tx, plan);
       const campaign = await tx.campaign.findUnique({ where: { id: plan.campaignId } }); if (!campaign || campaign.paused) throw new DomainError('CAMPAIGN_PAUSED');
       if (Date.parse(plan.notBefore) > Date.now() || Date.parse(plan.expiresAt) <= Date.now()) throw new DomainError('OUTSIDE_EXECUTION_WINDOW');
-      const authorization = await tx.authorization.findFirst({ where: { planId: plan.id, revision: plan.revision, digest: digest(plan), revoked: false, expiresAt: { gt: new Date() } } });
+      const authorization = await tx.authorization.findFirst({ where: { planId: plan.id, revision: plan.revision, digest: digest(plan), ...this.usableAuthorization() }, orderBy: { createdAt: 'desc' } });
       if (!authorization) throw new DomainError('CURRENT_AUTHORIZATION_REQUIRED');
+      await this.requireAuthorizer(authorization, plan);
       if (action.class === 'artifact-publish') {
         if (!this.publisher) throw new DomainError('ARTIFACT_PUBLICATION_UNCONFIGURED');
         const parameters = z.object({ artifactId: z.string(), digest: z.string(), destinationId: z.string() }).parse(action.parameters);
-        await admitPublication(tx, plan, action, publicationDescriptorSchema.parse(this.publisher.describe(parameters.artifactId, parameters.digest, parameters.destinationId)));
+        await admitPublication(tx, plan, action, publicationDescriptorSchema.parse(this.publisher.describe(parameters.artifactId, parameters.digest, parameters.destinationId)), actor);
         const repositoryRow = await tx.entity.findUnique({ where: { id: action.targetId } }); const repository = repositoryRow ? entitySchema.parse(repositoryRow.data) : null;
         if (!repository || repository.kind !== 'repository' || !within(plan.scope, repository.scope)) throw new DomainError('PUBLICATION_REPOSITORY_REQUIRED');
         assertTarget(action, repository);
@@ -641,19 +712,19 @@ export class Embermend {
         if (await this.github.resolve(repository.providerId, branch) !== action.expectedRevision) throw new DomainError('PUBLICATION_SOURCE_HEAD_CHANGED');
       }
       await admitOwnershipRecovery(tx, plan, action, authorization.kind === 'explicit' ? authorization.actorId : null);
-      if (authorization.policyId) { const row = await tx.policy.findUnique({ where: { id: authorization.policyId } }); const policy = row ? policySchema.parse(row.data) : null; const targets = (await tx.entity.findMany({ where: { id: { in: plan.actions.map(item => item.targetId) } } })).map(item => entitySchema.parse(item.data)); if (!policy || policy.revision !== authorization.policyRevision || !policyCovers(policy, plan, targets, new Date(), await this.recoveryEvidence(tx, plan))) throw new DomainError('POLICY_CHANGED'); }
+      if (authorization.policyId) { const row = await tx.policy.findUnique({ where: { id: authorization.policyId } }); const policy = row ? policySchema.parse(row.data) : null; const targets = (await tx.entity.findMany({ where: { id: { in: plan.actions.map(item => item.targetId) } } })).map(item => entitySchema.parse(item.data)); if (!policy || policy.revision !== authorization.policyRevision || !policyCovers(policy, plan, targets, new Date(), await this.recoveryEvidence(tx, actor, plan))) throw new DomainError('POLICY_CHANGED'); }
       for (const id of action.dependsOn) {
         const predecessor = plan.actions.find(item => item.id === id);
         const execution = await tx.execution.findUnique({ where: { planId_revision_actionId: { planId: plan.id, revision: plan.revision, actionId: id } } });
         if (!predecessor || !execution || execution.state !== 'completed' || !execution.receipt || !receiptSchema.parse(execution.receipt).ownershipReleased) throw new DomainError('DEPENDENCY_NOT_VERIFIED');
-        await this.requireActionVerifications(tx, predecessor, execution.createdAt);
+        await this.requireActionVerifications(tx, actor, predecessor, execution.createdAt);
       }
       if (action.targetId !== plan.canaryTargetId) {
         const canaries = plan.actions.filter(item => item.targetId === plan.canaryTargetId);
         for (const canary of canaries) {
           const execution = await tx.execution.findUnique({ where: { planId_revision_actionId: { planId: plan.id, revision: plan.revision, actionId: canary.id } } });
           if (!execution || execution.state !== 'completed') throw new DomainError('CANARY_NOT_COMPLETED');
-          await this.requireActionVerifications(tx, canary, execution.createdAt);
+          await this.requireActionVerifications(tx, actor, canary, execution.createdAt);
         }
       }
       await lock(tx, `provider-resource:${action.targetId}`);

@@ -8,14 +8,15 @@ import { IntegrationError, GitHubClient, type Magnus, type ArtifactPublisher } f
 import { buildSchema, receiptSchema, scanRequestSchema, type OperationRequest, type Receipt, type Plan, type Actor } from '@hivemagnus/embermend-contracts';
 import { operator, coordinator, target, finding, occurrence, evidence, plan, policy, now, later, scope } from '../fixtures.js';
 import { tick, maintenance, deliverSchedules, runWorker } from '../../services/runtime/dist/worker.js';
-import { grantAuthority, oathweaveRoleAuthority, type Grants } from '../../services/runtime/dist/authority.js';
+import { grantAuthority, grantSubjectAuthority, oathweaveRoleAuthority, oathweaveSubjectAuthority, type Grants } from '../../services/runtime/dist/authority.js';
 import type { OathweaveAccount, RoleScopes } from '@hivemagnus/embermend-integrations';
 import { OathweaveError } from '@hivemagnus/hive-common/oathweave';
 import { AssessmentLedger } from '../../services/runtime/dist/assessment-ledger.js';
 import { reconcileDeploymentInventory } from '../../services/runtime/dist/deployment-inventory.js';
 import { createApi } from '../../services/runtime/dist/api.js';
+import { ingestVulnerabilities } from '../../services/runtime/dist/vulnerabilities.js';
 import { validateHiveEvent } from '@hivemagnus/hive-common/contracts';
-import { hiveEventPageSchema, hiveAuditPageSchema, hiveAuditRecordSchema, schedulePageSchema } from '@hivemagnus/embermend-contracts';
+import { hiveEventPageSchema, hiveAuditPageSchema, hiveAuditRecordSchema, schedulePageSchema, vulnerabilityAssessmentSchema } from '@hivemagnus/embermend-contracts';
 
 const url = process.env['DATABASE_URL'];
 if (!url || !new URL(url).pathname.startsWith('/embermend_test') || !['127.0.0.1', 'localhost'].includes(new URL(url).hostname)) throw new Error('Explicit loopback embermend_test PostgreSQL database required');
@@ -760,6 +761,62 @@ test('PostgreSQL-backed security and execution invariants', async t => {
     await new Promise(resolve => setTimeout(resolve, 2100)); await tick(service, 'fixture-resumed-canary-worker', new AbortController().signal); const completed = await service.job(operator, jobId); assert.equal(completed.status, 'completed'); assert.equal(completed.error, null); assert.equal(completed.deadline, before.deadline); assert.equal(magnus.requests.filter(request => request.planId === value.id).length, 2);
   });
 
+  await t.test('the ingesting actor is recorded, and a service cannot pass a gate with evidence or verification it ingested itself', async () => {
+    const { service, magnus } = await reset(); const initial = plan(); const first = initial.actions[0]; assert.ok(first);
+    // A service that can both run plans and ingest. Sign-in refuses such a grant; the gates must hold even so.
+    const selfServing: Actor = { id: 'fixture-self-serving', kind: 'integration', permissions: new Set(['read', 'evidence', 'ingest', 'execute']), scope };
+    const verifier: Actor = { id: 'fixture-verifier', kind: 'integration', permissions: new Set(['read', 'evidence', 'ingest']), scope };
+    const value: Plan = { ...initial, actions: [{ ...first, verificationIds: ['own-verification'] }, { ...first, id: 'after-canary', dependsOn: ['fixture-action'], verificationIds: ['own-evidence-verification'] }, { ...first, id: 'last', dependsOn: ['after-canary'], verificationIds: ['unused-verification'] }] };
+    const proposed = await service.propose(coordinator, value); await service.publish(coordinator, value.id, 1); await service.decide(operator, { planId: value.id, revision: 1, digest: proposed.digest, decision: 'approve', expiresAt: value.expiresAt });
+    await service.dispatch(selfServing, value.id, 'fixture-action'); assert.equal(magnus.requests.length, 1);
+    const proof = (id: string) => ({ ...evidence(), id, content: { findingIdentity: finding().identity, securityCheckPassed: true, runningStateVerified: true } });
+    const verification = (id: string, evidenceId: string) => ({ id, occurrenceId: occurrence().id, dimension: 'runtime', result: 'pass', method: evidence().method, evidenceIds: [evidenceId], coverage: occurrence().coverage, revision: null, artifactDigest: null, targetId: 'fixture-node', healthPassed: true, observedAt: now(), independent: true, consumerMigrationVerified: false });
+    // It says its own action worked, with `independent: true` and a `magnus` source label.
+    const ownProof = proof('own-proof'); await service.evidence(selfServing, ownProof); await service.verify(selfServing, verification('own-verification', 'own-proof'));
+    const storedEvidence = await db.evidence.findUniqueOrThrow({ where: { id: 'own-proof' } }); assert.deepEqual([storedEvidence.ingestedBy, storedEvidence.ingestedByKind], ['fixture-self-serving', 'integration']);
+    const storedVerification = await db.verification.findUniqueOrThrow({ where: { id: 'own-verification' } }); assert.deepEqual([storedVerification.ingestedBy, storedVerification.ingestedByKind], ['fixture-self-serving', 'integration']);
+    await assert.rejects(service.dispatch(selfServing, value.id, 'after-canary'), /VERIFICATION_NOT_INDEPENDENT_OF_EXECUTOR/); assert.equal(magnus.requests.length, 1);
+    // The same records are acceptable to an executor that did not write them.
+    await service.dispatch(coordinator, value.id, 'after-canary'); assert.equal(magnus.requests.length, 2);
+    // A verification by an independent verifier that rests on the executor's own evidence is refused too.
+    await service.evidence(selfServing, proof('own-second-proof')); await service.verify(verifier, verification('own-evidence-verification', 'own-second-proof'));
+    await assert.rejects(service.dispatch(selfServing, value.id, 'last'), /VERIFICATION_NOT_INDEPENDENT_OF_EXECUTOR/); assert.equal(magnus.requests.length, 2);
+    await service.dispatch(coordinator, value.id, 'last'); assert.equal(magnus.requests.length, 3);
+    // Re-sending identical evidence keeps the original ingesting actor.
+    await service.evidence(verifier, ownProof); assert.equal((await db.evidence.findUniqueOrThrow({ where: { id: 'own-proof' } })).ingestedBy, 'fixture-self-serving');
+
+    // Records stored before the ingesting actor was recorded are judged by the earlier rules only.
+    const legacy = await reset(); const old: Plan = { ...initial, actions: [first, { ...first, id: 'after-canary', dependsOn: ['fixture-action'] }] };
+    const again = await legacy.service.propose(coordinator, old); await legacy.service.publish(coordinator, old.id, 1); await legacy.service.decide(operator, { planId: old.id, revision: 1, digest: again.digest, decision: 'approve', expiresAt: old.expiresAt });
+    await legacy.service.dispatch(selfServing, old.id, 'fixture-action');
+    await db.verification.create({ data: { id: 'fixture-verification', occurrenceId: occurrence().id, data: json(verification('fixture-verification', evidence().id)) } });
+    await legacy.service.dispatch(selfServing, old.id, 'after-canary'); assert.equal(legacy.magnus.requests.length, 2);
+  });
+
+  await t.test('a vulnerability result larger than the limits creates a bounded number of findings and partial coverage', async () => {
+    const { service } = await reset();
+    const system: Actor = { id: 'worker:fixture-vulnerability-job', kind: 'integration', permissions: new Set(['read', 'evidence', 'ingest']), scope };
+    const advisory = (index: number, severity: string) => ({ definitionId: `fixture-definition-${index}`, title: `Fixture advisory ${index}`, severity, references: [], cves: [`CVE-2026-${10000 + index}`, `CVE-2026-${20000 + index}`, `CVE-2026-${30000 + index}`], packages: [0, 1, 2].map(item => ({ name: `fixture-package-${index}-${item}`, installedVersion: '1.0', architecture: 'amd64', fixedVersions: ['1.1'] })), vendorDecision: 'affected' });
+    const result = (advisories: unknown[]) => ({ ubuntuOval: { engine: 'fixture-engine', engineVersion: '1', vendor: 'ubuntu', platform: 'ubuntu-24.04', observedAt: now(), coverage: 'complete', failures: [], feed: { url: 'https://feeds.example.com/oval.xml', generatedAt: now(), sha256: 'b'.repeat(64) }, advisories, definitionCount: advisories.length, resultSha256: 'c'.repeat(64) } });
+    const request = { id: 'fixture-vulnerabilities', scope, targetId: 'fixture-node', kind: 'ubuntu' as const, imageRef: null, deadline: later() };
+    const asked: string[][] = []; const signals = async (cves: readonly string[]) => { asked.push([...cves]); return []; };
+    const limits = { advisories: 4, packagesPerAdvisory: 2, cvesPerAdvisory: 2, findings: 5, enrichedCves: 3 };
+    const before = await db.finding.count();
+    const flood = [...Array.from({ length: 200 }, (_, index) => advisory(index, 'Low')), advisory(999, 'Critical')];
+    const limited = await ingestVulnerabilities(service, system, vulnerabilityAssessmentSchema.parse(request), result(flood), 'fixture-flood-operation', { limits, signals });
+    assert.equal(limited.count, 5); assert.equal(await db.finding.count() - before, 5);
+    assert.equal(limited.coverage.status, 'partial'); assert.ok(limited.coverage.failures.some(item => item.startsWith('vulnerability-result-limit:advisories-dropped=')));
+    assert.deepEqual(asked.map(batch => batch.length), [3], 'threat-feed lookups are bounded as well');
+    assert.ok(limited.limited && limited.limited.advisories === 198 && limited.limited.cvesNotEnriched > 0);
+    // The critical advisory is among the kept ones, and each stored occurrence says its coverage was partial.
+    const kept = (await service.findings(operator)).filter(view => view.finding.kind === 'os-package');
+    assert.ok(kept.some(view => view.finding.weakness === 'fixture-definition-999' && view.finding.severity === 'critical'));
+    assert.ok(kept.every(view => view.occurrences.every(item => item.coverage.status === 'partial')));
+    // A result within the limits is unchanged: complete coverage and every finding.
+    const ordinary = await ingestVulnerabilities(service, system, vulnerabilityAssessmentSchema.parse({ ...request, id: 'fixture-ordinary' }), result([advisory(5000, 'High')]), 'fixture-ordinary-operation', { signals });
+    assert.equal(ordinary.count, 3); assert.equal(ordinary.coverage.status, 'complete'); assert.deepEqual(ordinary.coverage.failures, []); assert.equal(ordinary.limited, undefined);
+  });
+
   await t.test('failed canary verification pauses a waiting campaign before another native dispatch', async () => {
     const { service, magnus } = await reset(); const initial = plan(); const first = initial.actions[0]; assert.ok(first);
     const value: Plan = { ...initial, actions: [...initial.actions, { ...first, id: 'after-canary', dependsOn: ['fixture-action'] }] };
@@ -977,6 +1034,104 @@ test('PostgreSQL-backed security and execution invariants', async t => {
     assert.equal((await db.outbox.findUniqueOrThrow({ where: { id: row.id } })).status, 'blocked'); assert.equal(await db.job.count(), jobs);
   });
 
+  await t.test('an authorization is honoured only while whoever gave it still holds that authority', async () => {
+    const { magnus } = await reset();
+    const grant = (actor: Actor, changes: Partial<Grants[number]> = {}): Grants[number] => ({ subject: actor.id, kind: actor.kind, permissions: [...actor.permissions], scope: actor.scope, ...changes });
+    let grants: Grants = [grant(operator), grant(coordinator)];
+    const service = new Embermend(db, magnus, undefined, undefined, { currentAuthority: grantSubjectAuthority(() => grants) });
+    const proposed = await service.propose(coordinator, plan()); await service.publish(coordinator, proposed.id, 1);
+    await service.decide(operator, { planId: proposed.id, revision: 1, digest: proposed.digest, decision: 'approve', expiresAt: (await service.plan(operator, proposed.id)).expiresAt });
+    // The approver's grant is removed, duplicated, made a service, loses `approve`, or no longer covers the plan.
+    for (const changed of [[grant(coordinator)], [grant(operator), grant(operator), grant(coordinator)], [grant(operator, { kind: 'coordinator' }), grant(coordinator)], [grant(operator, { permissions: [...operator.permissions].filter(permission => permission !== 'approve') }), grant(coordinator)], [grant(operator, { scope: { ...scope, targetIds: [] } }), grant(coordinator)]] satisfies Grants[]) {
+      grants = changed;
+      await assert.rejects(service.dispatch(coordinator, proposed.id, 'fixture-action'), /AUTHORIZER_AUTHORITY_REVOKED/);
+    }
+    assert.equal(magnus.requests.length, 0); assert.equal(await db.execution.count(), 0);
+    // An identity provider that cannot be read refuses the dispatch without reserving anything.
+    const unavailable = new Embermend(db, magnus, undefined, undefined, { currentAuthority: async () => { throw new OathweaveError('identity_unavailable'); } });
+    await assert.rejects(unavailable.dispatch(coordinator, proposed.id, 'fixture-action'), /AUTHORIZER_AUTHORITY_UNAVAILABLE/); assert.equal(await db.execution.count(), 0);
+    grants = [grant(operator), grant(coordinator)];
+    await service.dispatch(coordinator, proposed.id, 'fixture-action'); assert.equal(magnus.requests.length, 1);
+
+    // A standing policy applied by a coordinator needs that coordinator to keep `execute`.
+    const second = await reset(); grants = [grant(operator), grant(coordinator)];
+    const standing = new Embermend(db, second.magnus, undefined, undefined, { currentAuthority: grantSubjectAuthority(() => grants) });
+    const next = await standing.propose(coordinator, plan()); await standing.policy(operator, policy()); await standing.publish(coordinator, next.id, 1); await standing.authorizePolicy(coordinator, next.id, 'fixture-policy');
+    grants = [grant(operator), grant(coordinator, { permissions: ['read'] })];
+    await assert.rejects(standing.dispatch(coordinator, next.id, 'fixture-action'), /AUTHORIZER_AUTHORITY_REVOKED/); assert.equal(second.magnus.requests.length, 0);
+    grants = [grant(operator), grant(coordinator)];
+    await standing.dispatch(coordinator, next.id, 'fixture-action'); assert.equal(second.magnus.requests.length, 1);
+
+    // In Oathweave role mode the approver is read from its current account and roles.
+    const roles: RoleScopes = [{ role: 'security-operator', scope }]; let account: OathweaveAccount | null = { active: true, roles: ['security-operator'], permissions: ['embermend:approve'] };
+    const byRole = oathweaveSubjectAuthority(async () => account, () => roles, [grant(coordinator)]);
+    assert.deepEqual([...(await byRole(operator.id))?.permissions ?? []], ['approve']); assert.equal((await byRole(coordinator.id))?.kind, 'coordinator');
+    account = { active: false, roles: ['security-operator'], permissions: ['embermend:approve'] }; assert.equal(await byRole(operator.id), null);
+    account = null; assert.equal(await byRole(operator.id), null);
+  });
+  await t.test('an approval is usable for at most the approval lifetime, also when it was stored before the limit', async () => {
+    const { service, magnus } = await reset(); const hour = 3600000;
+    assert.equal(service.maxApprovalMs, 72 * hour);
+    const longPlan = { ...plan(), expiresAt: new Date(Date.now() + 120 * hour).toISOString() };
+    const proposed = await service.propose(coordinator, longPlan); await service.publish(coordinator, proposed.id, 1);
+    const approve = (using: Embermend) => using.decide(operator, { planId: proposed.id, revision: 1, digest: proposed.digest, decision: 'approve', expiresAt: longPlan.expiresAt });
+    const decisionId = await approve(service);
+    // Asked to last as long as the plan (120 hours); stored for 72.
+    const stored = await db.authorization.findUniqueOrThrow({ where: { id: decisionId } });
+    assert.ok(stored.expiresAt.getTime() <= Date.now() + 72 * hour && stored.expiresAt.getTime() > Date.now() + 71 * hour);
+    // An approval stored by an earlier release, valid until the plan expires and given 73 hours ago.
+    await db.authorization.update({ where: { id: decisionId }, data: { expiresAt: new Date(longPlan.expiresAt), createdAt: new Date(Date.now() - 73 * hour) } });
+    await assert.rejects(service.dispatch(coordinator, proposed.id, 'fixture-action'), /CURRENT_AUTHORIZATION_REQUIRED/); assert.equal(magnus.requests.length, 0);
+    // A longer configured lifetime keeps it usable; so does being younger than the lifetime.
+    const patient = new Embermend(db, magnus, undefined, undefined, { maxApprovalMs: 96 * hour });
+    assert.ok((await db.authorization.findUniqueOrThrow({ where: { id: await approve(patient) } })).expiresAt.getTime() > Date.now() + 95 * hour);
+    const younger = await approve(service);
+    await db.authorization.update({ where: { id: younger }, data: { expiresAt: new Date(longPlan.expiresAt), createdAt: new Date(Date.now() - 71 * hour) } });
+    await service.dispatch(coordinator, proposed.id, 'fixture-action'); assert.equal(magnus.requests.length, 1);
+    // Magnus is told the operation expires when the approval does, an hour from now, not with the plan.
+    const sent = magnus.requests[0]; assert.ok(sent && Date.parse(sent.expiresAt) <= Date.now() + hour + 1000 && Date.parse(sent.expiresAt) > Date.now() + hour - 60000);
+    // A standing policy authorization is bounded by its policy, not by the approval lifetime.
+    const second = await reset(); const standing = second.service;
+    const next = await standing.propose(coordinator, plan()); await standing.policy(operator, policy()); await standing.publish(coordinator, next.id, 1);
+    const authorizationId = await standing.authorizePolicy(coordinator, next.id, 'fixture-policy');
+    await db.authorization.update({ where: { id: authorizationId }, data: { createdAt: new Date(Date.now() - 73 * hour) } });
+    await standing.dispatch(coordinator, next.id, 'fixture-action'); assert.equal(second.magnus.requests.length, 1);
+  });
+  await t.test('a running campaign checks its actor again before each further action', async () => {
+    const { service, magnus } = await reset(); const signal = new AbortController().signal;
+    const grant = (actor: Actor): Grants[number] => ({ subject: actor.id, kind: actor.kind, permissions: [...actor.permissions], scope: actor.scope });
+    let grants: Grants = [grant(operator), grant(coordinator)];
+    const first = plan().actions[0]; assert.ok(first);
+    const twoActions = { ...plan(), actions: [first, { ...first, id: 'fixture-action-2', parameters: { ...first.parameters, resourceId: 'fixture-config-2' } }] };
+    const start = async () => {
+      const proposed = await service.propose(coordinator, twoActions); await service.publish(coordinator, proposed.id, proposed.revision);
+      await service.decide(operator, { planId: proposed.id, revision: proposed.revision, digest: proposed.digest, decision: 'approve', expiresAt: twoActions.expiresAt });
+      return service.execute(coordinator, proposed.id, { revision: proposed.revision, digest: proposed.digest });
+    };
+    const campaign = await start();
+    // The coordinator's grant is removed while the first action runs.
+    const dispatch = magnus.dispatch.bind(magnus);
+    magnus.dispatch = async request => { grants = [grant(operator)]; return dispatch(request); };
+    await tick(service, 'fixture-revoked-mid-campaign', signal, grantAuthority(() => grants));
+    assert.equal(magnus.requests.length, 1);
+    const stopped = await db.job.findUniqueOrThrow({ where: { id: campaign } }); assert.equal(stopped.status, 'failed'); assert.equal(stopped.error, 'ACTOR_GRANT_REVOKED');
+    const revoked = await db.audit.findFirstOrThrow({ where: { subjectId: campaign, operation: 'job.authority-revoked' } });
+    assert.equal(z.object({ completedActions: z.number() }).passthrough().parse(revoked.details).completedActions, 1);
+
+    // An identity provider outage between actions puts the campaign back in the queue; it resumes and finishes.
+    const again = await reset(); grants = [grant(operator), grant(coordinator)]; let outage = false;
+    const proposed = await again.service.propose(coordinator, twoActions); await again.service.publish(coordinator, proposed.id, 1);
+    await again.service.decide(operator, { planId: proposed.id, revision: 1, digest: proposed.digest, decision: 'approve', expiresAt: twoActions.expiresAt });
+    const resumed = await again.service.execute(coordinator, proposed.id, { revision: 1, digest: proposed.digest });
+    const send = again.magnus.dispatch.bind(again.magnus);
+    again.magnus.dispatch = async request => { outage = true; return send(request); };
+    const authority = (stored: Actor) => { if (outage) { outage = false; throw new OathweaveError('identity_unavailable'); } return grantAuthority(grants)(stored); };
+    await tick(again.service, 'fixture-outage-mid-campaign', signal, authority);
+    const waiting = await db.job.findUniqueOrThrow({ where: { id: resumed } }); assert.equal(waiting.status, 'queued'); assert.equal(again.magnus.requests.length, 1);
+    again.magnus.dispatch = send; await db.job.update({ where: { id: resumed }, data: { availableAt: new Date() } });
+    await tick(again.service, 'fixture-outage-mid-campaign', signal, authority);
+    assert.equal((await db.job.findUniqueOrThrow({ where: { id: resumed } })).status, 'completed'); assert.equal(again.magnus.requests.length, 2);
+  });
   await t.test('the worker loop survives database outages and stops on its signal', async () => {
     const unreachable = new URL(url); unreachable.port = '1';
     const offline = database(unreachable.href); const stop = new AbortController(); const errors: string[] = [];
@@ -1146,7 +1301,15 @@ test('PostgreSQL-backed security and execution invariants', async t => {
     assert.equal(ready.status, 200);
     const body = z.object({ status: z.literal('ready'), service: z.literal('embermend'), checks: z.object({ database: z.object({ status: z.literal('up') }).passthrough() }) }).passthrough().parse(await ready.json());
     assert.equal(body.service, 'embermend');
-
+    // An authority file that stopped loading: degraded while its last valid value is in force,
+    // not ready once the grace period has passed and requests are refused.
+    let state: { name: string; failingSince: number | null; failedClosed: boolean } = { name: 'grants', failingSince: null, failedClosed: false };
+    const probe = async () => { const response = await createApi(service, async () => operator, { authorityReloads: () => [state] }).request('/health/ready'); return { status: response.status, body: z.object({ status: z.string(), checks: z.record(z.string(), z.object({ status: z.string() }).passthrough()) }).passthrough().parse(await response.json()) }; };
+    const loaded = await probe(); assert.equal(loaded.status, 200); assert.equal(loaded.body.status, 'ready');
+    state = { name: 'grants', failingSince: Date.now(), failedClosed: false };
+    const failing = await probe(); assert.equal(failing.status, 200); assert.equal(failing.body.status, 'degraded'); assert.equal(failing.body.checks['authority-reload']?.status, 'down'); assert.equal(failing.body.checks['authority']?.status, 'up');
+    state = { name: 'grants', failingSince: Date.now() - 600000, failedClosed: true };
+    const closed = await probe(); assert.equal(closed.status, 503); assert.equal(closed.body.status, 'not_ready'); assert.equal(closed.body.checks['authority']?.status, 'down');
   });
 
   await t.test('the audit export names the Magnus node and severity of findings and unknown executions', async () => {
