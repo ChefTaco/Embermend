@@ -1303,7 +1303,7 @@ test('PostgreSQL-backed security and execution invariants', async t => {
     assert.equal(body.service, 'embermend');
     // An authority file that stopped loading: degraded while its last valid value is in force,
     // not ready once the grace period has passed and requests are refused.
-    let state = { name: 'grants', failingSince: null as number | null, failedClosed: false };
+    let state: { name: string; failingSince: number | null; failedClosed: boolean } = { name: 'grants', failingSince: null, failedClosed: false };
     const probe = async () => { const response = await createApi(service, async () => operator, { authorityReloads: () => [state] }).request('/health/ready'); return { status: response.status, body: z.object({ status: z.string(), checks: z.record(z.string(), z.object({ status: z.string() }).passthrough()) }).passthrough().parse(await response.json()) }; };
     const loaded = await probe(); assert.equal(loaded.status, 200); assert.equal(loaded.body.status, 'ready');
     state = { name: 'grants', failingSince: Date.now(), failedClosed: false };
