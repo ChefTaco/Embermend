@@ -1244,7 +1244,15 @@ test('PostgreSQL-backed security and execution invariants', async t => {
     assert.equal(ready.status, 200);
     const body = z.object({ status: z.literal('ready'), service: z.literal('embermend'), checks: z.object({ database: z.object({ status: z.literal('up') }).passthrough() }) }).passthrough().parse(await ready.json());
     assert.equal(body.service, 'embermend');
-
+    // An authority file that stopped loading: degraded while its last valid value is in force,
+    // not ready once the grace period has passed and requests are refused.
+    let state = { name: 'grants', failingSince: null as number | null, failedClosed: false };
+    const probe = async () => { const response = await createApi(service, async () => operator, { authorityReloads: () => [state] }).request('/health/ready'); return { status: response.status, body: z.object({ status: z.string(), checks: z.record(z.string(), z.object({ status: z.string() }).passthrough()) }).passthrough().parse(await response.json()) }; };
+    const loaded = await probe(); assert.equal(loaded.status, 200); assert.equal(loaded.body.status, 'ready');
+    state = { name: 'grants', failingSince: Date.now(), failedClosed: false };
+    const failing = await probe(); assert.equal(failing.status, 200); assert.equal(failing.body.status, 'degraded'); assert.equal(failing.body.checks['authority-reload']?.status, 'down'); assert.equal(failing.body.checks['authority']?.status, 'up');
+    state = { name: 'grants', failingSince: Date.now() - 600000, failedClosed: true };
+    const closed = await probe(); assert.equal(closed.status, 503); assert.equal(closed.body.status, 'not_ready'); assert.equal(closed.body.checks['authority']?.status, 'down');
   });
 
   await t.test('the audit export names the Magnus node and severity of findings and unknown executions', async () => {

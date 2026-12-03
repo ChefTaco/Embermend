@@ -16,6 +16,12 @@ export type Authenticate = (token: string) => Promise<Actor>;
 export interface ApiOptions {
   /** The configured kind of an audit actor, used for audit rows written before the kind was recorded. */
   auditActorKind?: (actorId: string) => Actor['kind'] | undefined;
+  /**
+   * The state of each reloaded authority file (grants, role scopes). A file that stopped
+   * loading makes readiness `degraded` while its last valid value is still in force, and
+   * `not_ready` (503) once the grace period has passed and requests are refused.
+   */
+  authorityReloads?: () => ReadonlyArray<{ name: string; failingSince: number | null; failedClosed: boolean }>;
 }
 /** Header naming the next page's cursor when an unpaginated list was cut at its legacy bound. */
 export const NEXT_CURSOR_HEADER = 'x-next-cursor';
@@ -35,6 +41,16 @@ async function list<T>(c: Context, legacyLimit: number, page: (query: ListQuery)
   try { query = parseFeedQuery(params, { defaultLimit: LIST_DEFAULT_LIMIT, maxLimit: LIST_MAX_LIMIT }); } catch { return c.json({ error: 'INVALID_LIST_QUERY' }, 400); }
   return c.json(await page(query));
 }
+/** Readiness checks for the reloaded authority files; none when the authority is fixed at startup. */
+function authorityChecks(options: ApiOptions): Array<{ name: string; critical: boolean; check: () => boolean }> {
+  const reloads = options.authorityReloads; if (!reloads) return [];
+  return [
+    // The last valid grants are still in force, for the grace period: degraded, still 200.
+    { name: 'authority-reload', critical: false, check: () => reloads().every(state => state.failingSince === null) },
+    // The grace period has passed: requests are refused until a valid file replaces the bad one.
+    { name: 'authority', critical: true, check: () => reloads().every(state => !state.failedClosed) },
+  ];
+}
 export function createApi(service: Embermend, authenticate: Authenticate, options: ApiOptions = {}): Hono<{ Variables: { actor: Actor } }> {
   const app = new Hono<{ Variables: { actor: Actor } }>();
   app.use('*', requestContext());
@@ -50,7 +66,7 @@ export function createApi(service: Embermend, authenticate: Authenticate, option
     return c.json({ error: 'OPERATION_FAILED_INSPECT_RETAINED_STATE' }, 500);
   });
   // Unauthenticated probes: liveness keeps its published body; readiness checks PostgreSQL.
-  registerHealthRoutes(app, { service: 'embermend', version: VERSION, liveBody: { status: 'alive', version: VERSION }, readyCacheMs: 1000, checks: [{ name: 'database', check: async () => { await service.db.$queryRaw`SELECT 1`; } }] });
+  registerHealthRoutes(app, { service: 'embermend', version: VERSION, liveBody: { status: 'alive', version: VERSION }, readyCacheMs: 1000, checks: [{ name: 'database', check: async () => { await service.db.$queryRaw`SELECT 1`; } }, ...authorityChecks(options)] });
   app.get('/health/compatibility', c => c.json({ product: 'embermend', version: VERSION, protocol: 1, magnusRequired: true, operatorSurface: 'hivexui', runtime: process.version, storage: 'postgresql', supportedTargets: ['ubuntu-24.04', 'github-typescript-javascript', 'docker-compose'] }));
   app.use('/api/*', async (c, next) => {
     const header = c.req.header('authorization');

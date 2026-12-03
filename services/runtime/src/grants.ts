@@ -2,6 +2,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { z } from 'zod';
 import { grantsSchema, OathweaveDirectory, roleScopesSchema, type AccountLookup, type RoleScopes } from '@hivemagnus/embermend-integrations';
 import { grantAuthority, grantSubjectAuthority, oathweaveRoleAuthority, oathweaveSubjectAuthority, type Grants, type StoredAuthority, type SubjectAuthority } from './authority.js';
+import { OathweaveError } from '@hivemagnus/hive-common/oathweave';
 import { errorFields, logger } from './log.js';
 
 /** The identity grants in force now. */
@@ -11,38 +12,70 @@ export const GRANTS_FILE_CHECK_MS = 2000;
 
 const parse = (text: string): Grants => grantsSchema.parse(JSON.parse(text));
 
+/** Seconds a file that no longer loads keeps its last valid value in force, unless set otherwise. */
+export const DEFAULT_RELOAD_GRACE_SECONDS = 300;
+/** Whether a reloaded file is loading, and since when it is not. */
+export interface ReloadState {
+  /** `grants` or `role_scopes`. */
+  name: string;
+  /** When the current run of failed reloads began (epoch milliseconds); null while the file loads. */
+  failingSince: number | null;
+  /** True once the grace period has passed: the old value is no longer used and requests are refused. */
+  failedClosed: boolean;
+}
+export interface ReloadOptions { checkMs?: number; now?: () => number; graceMs?: number }
+type Reloading<T> = (() => T) & { state: () => ReloadState };
+const settled = <T>(name: string, value: T): Reloading<T> => Object.assign(() => value, { state: (): ReloadState => ({ name, failingSince: null, failedClosed: false }) });
+
 /**
  * A JSON file re-read when it changes (checked at most every `checkMs`, on use). It must be valid
- * at startup. A later invalid version (for example one caught mid-write) is logged as
- * `<event>.reload_failed` and the last valid value stays in force until a valid file replaces it.
+ * at startup. A later version that cannot be loaded (invalid, unreadable or missing, for example
+ * one caught mid-write) is logged as `<event>.reload_failed`, and the last valid value stays in
+ * force for the grace period only. If no valid file has replaced it by then, the value is no
+ * longer used: reading it throws an `identity_unavailable` OathweaveError, which the API answers
+ * with 503 and the worker treats as "check again later", so nothing is authorized by the stale
+ * value and no stored work is failed by it. A valid file restores service at once.
  */
-function reloadingFile<T>(path: string, read: (text: string) => T, event: string, fields: (value: T) => Record<string, number>, options: { checkMs?: number; now?: () => number }): () => T {
-  const checkMs = options.checkMs ?? GRANTS_FILE_CHECK_MS; const now = options.now ?? Date.now;
+function reloadingFile<T>(path: string, read: (text: string) => T, event: string, fields: (value: T) => Record<string, number>, options: ReloadOptions): Reloading<T> {
+  const checkMs = options.checkMs ?? GRANTS_FILE_CHECK_MS; const now = options.now ?? Date.now; const graceMs = options.graceMs ?? DEFAULT_RELOAD_GRACE_SECONDS * 1000;
   const version = (): string => { const stat = statSync(path); return `${stat.ino}:${stat.size}:${stat.mtimeMs}`; };
   let seen = version(); let value = read(readFileSync(path, 'utf8')); let checked = now();
-  return () => {
-    if (now() - checked < checkMs) return value;
-    checked = now();
-    try {
-      const current = version(); if (current === seen) return value;
-      const next = read(readFileSync(path, 'utf8')); seen = current; value = next;
-      logger.info(`${event}.reloaded`, fields(next));
-    } catch (error) {
-      logger.error(`${event}.reload_failed`, errorFields(error));
+  let failingSince: number | null = null; let closedLogged = false;
+  const closed = (): boolean => failingSince !== null && now() - failingSince >= graceMs;
+  const current = (): T => {
+    if (closed()) {
+      if (!closedLogged) { closedLogged = true; logger.error(`${event}.reload_failed_closed`, { failingForMs: now() - (failingSince ?? now()) }); }
+      throw new OathweaveError('identity_unavailable');
     }
     return value;
   };
+  const source = (): T => {
+    if (now() - checked < checkMs) return current();
+    checked = now();
+    try {
+      const latest = version(); if (latest === seen) return current();
+      // `seen` moves only on success, so a version that failed is read again at the next check.
+      const next = read(readFileSync(path, 'utf8')); seen = latest; value = next; failingSince = null; closedLogged = false;
+      logger.info(`${event}.reloaded`, fields(next));
+    } catch (error) {
+      failingSince ??= now();
+      logger.error(`${event}.reload_failed`, { ...errorFields(error), failingForMs: now() - failingSince, graceMs });
+    }
+    return current();
+  };
+  return Object.assign(source, { state: (): ReloadState => ({ name: event, failingSince, failedClosed: closed() }) });
 }
 
 /**
  * Grants from `EMBERMEND_IDENTITY_GRANTS_FILE`, re-read when the file changes (checked at most
  * every two seconds, on use), so onboarding or revoking a subject needs no restart. The file must
- * be valid at startup. A later invalid version (for example one caught mid-write) is logged as
- * `grants.reload_failed` and the last valid grants stay in force until a valid file replaces it:
- * failing closed here would also fail every queued job of every subject for good. Write the file
- * atomically (write a temporary file, then rename it over the old one).
+ * be valid at startup. A later version that cannot be loaded is logged as `grants.reload_failed`
+ * and the last valid grants stay in force for the grace period (`graceMs`, five minutes unless
+ * set); after that the grants are unavailable until a valid file replaces it (see reloadingFile).
+ * A file being revoked must not keep its old grants for ever because the new version has a
+ * mistake in it. Write the file atomically (write a temporary file, then rename it over the old one).
  */
-export function fileGrants(path: string, options: { checkMs?: number; now?: () => number; servicesOnly?: boolean } = {}): GrantSource {
+export function fileGrants(path: string, options: ReloadOptions & { servicesOnly?: boolean } = {}): GrantSource & { state: () => ReloadState } {
   return reloadingFile(path, text => servicesOnly(parse(text), options.servicesOnly ?? false), 'grants', grants => ({ grants: grants.length }), options);
 }
 
@@ -52,18 +85,22 @@ function servicesOnly(grants: Grants, required: boolean): Grants {
   return grants;
 }
 
-interface GrantEnv { EMBERMEND_IDENTITY_GRANTS?: string | undefined; EMBERMEND_IDENTITY_GRANTS_FILE?: string | undefined }
+interface GrantEnv { EMBERMEND_IDENTITY_GRANTS?: string | undefined; EMBERMEND_IDENTITY_GRANTS_FILE?: string | undefined; EMBERMEND_AUTHORITY_RELOAD_GRACE_SECONDS?: string | undefined }
+/** `EMBERMEND_AUTHORITY_RELOAD_GRACE_SECONDS`: 0 to 86400, default 300. */
+export function reloadGraceMs(env: { EMBERMEND_AUTHORITY_RELOAD_GRACE_SECONDS?: string | undefined }): number {
+  return z.coerce.number().int().min(0).max(86400).default(DEFAULT_RELOAD_GRACE_SECONDS).parse(env.EMBERMEND_AUTHORITY_RELOAD_GRACE_SECONDS || undefined) * 1000;
+}
 
 /** Grants from exactly one of `EMBERMEND_IDENTITY_GRANTS` (fixed) or `EMBERMEND_IDENTITY_GRANTS_FILE` (reloaded). */
-export function grantsFromEnv(env: GrantEnv, options: { servicesOnly?: boolean; optional?: boolean } = {}): GrantSource {
-  if (options.optional && !env.EMBERMEND_IDENTITY_GRANTS && !env.EMBERMEND_IDENTITY_GRANTS_FILE) return () => [];
+export function grantsFromEnv(env: GrantEnv, options: { servicesOnly?: boolean; optional?: boolean } = {}): GrantSource & { state: () => ReloadState } {
+  if (options.optional && !env.EMBERMEND_IDENTITY_GRANTS && !env.EMBERMEND_IDENTITY_GRANTS_FILE) return settled('grants', []);
   if (Boolean(env.EMBERMEND_IDENTITY_GRANTS) === Boolean(env.EMBERMEND_IDENTITY_GRANTS_FILE)) throw new Error('Configure exactly one of EMBERMEND_IDENTITY_GRANTS and EMBERMEND_IDENTITY_GRANTS_FILE');
-  if (env.EMBERMEND_IDENTITY_GRANTS_FILE) return fileGrants(env.EMBERMEND_IDENTITY_GRANTS_FILE, { servicesOnly: options.servicesOnly ?? false });
-  const fixed = servicesOnly(parse(env.EMBERMEND_IDENTITY_GRANTS ?? ''), options.servicesOnly ?? false);
-  return () => fixed;
+  if (env.EMBERMEND_IDENTITY_GRANTS_FILE) return fileGrants(env.EMBERMEND_IDENTITY_GRANTS_FILE, { servicesOnly: options.servicesOnly ?? false, graceMs: reloadGraceMs(env) });
+  return settled('grants', servicesOnly(parse(env.EMBERMEND_IDENTITY_GRANTS ?? ''), options.servicesOnly ?? false));
 }
 
 const roleEnvSchema = z.object({
+  EMBERMEND_AUTHORITY_RELOAD_GRACE_SECONDS: z.string().optional(),
   EMBERMEND_OATHWEAVE_ROLE_SCOPES: z.string().min(1).optional(),
   EMBERMEND_OATHWEAVE_ROLE_SCOPES_FILE: z.string().min(1).optional(),
   EMBERMEND_OATHWEAVE_API_URL: z.url(),
@@ -85,15 +122,16 @@ export interface AuthorityConfig {
   storedAuthority: StoredAuthority;
   /** What a subject may do now; dispatch asks it about whoever authorized the plan. */
   subjectAuthority: SubjectAuthority;
+  /** The state of each reloaded authority file (grants, role scopes), for readiness. */
+  reloads: () => ReloadState[];
 }
 
 /** Role scopes from exactly one of `EMBERMEND_OATHWEAVE_ROLE_SCOPES` (fixed) or `EMBERMEND_OATHWEAVE_ROLE_SCOPES_FILE` (reloaded). */
-export function roleScopesFromEnv(env: { EMBERMEND_OATHWEAVE_ROLE_SCOPES?: string | undefined; EMBERMEND_OATHWEAVE_ROLE_SCOPES_FILE?: string | undefined }, options: { checkMs?: number; now?: () => number } = {}): () => RoleScopes {
+export function roleScopesFromEnv(env: { EMBERMEND_OATHWEAVE_ROLE_SCOPES?: string | undefined; EMBERMEND_OATHWEAVE_ROLE_SCOPES_FILE?: string | undefined; EMBERMEND_AUTHORITY_RELOAD_GRACE_SECONDS?: string | undefined }, options: ReloadOptions = {}): (() => RoleScopes) & { state: () => ReloadState } {
   if (Boolean(env.EMBERMEND_OATHWEAVE_ROLE_SCOPES) === Boolean(env.EMBERMEND_OATHWEAVE_ROLE_SCOPES_FILE)) throw new Error('Configure exactly one of EMBERMEND_OATHWEAVE_ROLE_SCOPES and EMBERMEND_OATHWEAVE_ROLE_SCOPES_FILE');
   const read = (text: string): RoleScopes => roleScopesSchema.parse(JSON.parse(text));
-  if (env.EMBERMEND_OATHWEAVE_ROLE_SCOPES_FILE) return reloadingFile(env.EMBERMEND_OATHWEAVE_ROLE_SCOPES_FILE, read, 'role_scopes', scopes => ({ roles: scopes.length }), options);
-  const fixed = read(env.EMBERMEND_OATHWEAVE_ROLE_SCOPES ?? '');
-  return () => fixed;
+  if (env.EMBERMEND_OATHWEAVE_ROLE_SCOPES_FILE) return reloadingFile(env.EMBERMEND_OATHWEAVE_ROLE_SCOPES_FILE, read, 'role_scopes', scopes => ({ roles: scopes.length }), { graceMs: reloadGraceMs(env), ...options });
+  return settled('role_scopes', read(env.EMBERMEND_OATHWEAVE_ROLE_SCOPES ?? ''));
 }
 
 /**
@@ -106,11 +144,11 @@ export function authorityFromEnv(env: AuthorityEnv, lookup?: AccountLookup): Aut
   const source = z.enum(['grants', 'oathweave']).default('grants').parse(env.EMBERMEND_AUTHORITY_SOURCE || undefined);
   if (source === 'grants') {
     const grants = grantsFromEnv(env);
-    return { source, grants, storedAuthority: grantAuthority(grants), subjectAuthority: grantSubjectAuthority(grants) };
+    return { source, grants, storedAuthority: grantAuthority(grants), subjectAuthority: grantSubjectAuthority(grants), reloads: () => [grants.state()] };
   }
   const settings = roleEnvSchema.parse(env);
   const scopes = roleScopesFromEnv(settings);
   const grants = grantsFromEnv(env, { servicesOnly: true, optional: true });
   const accounts = lookup ?? new OathweaveDirectory({ apiUrl: settings.EMBERMEND_OATHWEAVE_API_URL, tokenUrl: settings.EMBERMEND_OATHWEAVE_TOKEN_URL, clientId: settings.EMBERMEND_OATHWEAVE_CLIENT_ID, clientSecret: settings.EMBERMEND_OATHWEAVE_CLIENT_SECRET, cacheMs: settings.EMBERMEND_OATHWEAVE_DIRECTORY_CACHE_MS }).lookup;
-  return { source, grants, roles: { lookup: accounts, scopes }, storedAuthority: oathweaveRoleAuthority(accounts, scopes, grants), subjectAuthority: oathweaveSubjectAuthority(accounts, scopes, grants) };
+  return { source, grants, roles: { lookup: accounts, scopes }, storedAuthority: oathweaveRoleAuthority(accounts, scopes, grants), subjectAuthority: oathweaveSubjectAuthority(accounts, scopes, grants), reloads: () => [grants.state(), scopes.state()] };
 }

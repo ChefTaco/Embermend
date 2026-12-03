@@ -56,7 +56,7 @@ if (process.argv[1]?.endsWith('/index.js')) {
       process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
       await runWorker(service, stop.signal, authority.storedAuthority, { abort: abort.signal, concurrency: settings.EMBERMEND_WORKER_CONCURRENCY }); await db.$disconnect();
     } else if (process.argv[2] === 'api') {
-      const server = serve({ fetch: createApi(service, authenticate, { auditActorKind: actorId => grants().find(grant => grant.subject === actorId)?.kind }).fetch, hostname: env.EMBERMEND_BIND, port: env.EMBERMEND_PORT });
+      const server = serve({ fetch: createApi(service, authenticate, { auditActorKind: actorId => grants().find(grant => grant.subject === actorId)?.kind, authorityReloads: authority.reloads }).fetch, hostname: env.EMBERMEND_BIND, port: env.EMBERMEND_PORT });
       const close = (): void => { server.close(() => { void db.$disconnect(); }); };
       process.once('SIGTERM', close); process.once('SIGINT', close);
     } else throw new Error('Use api or worker');

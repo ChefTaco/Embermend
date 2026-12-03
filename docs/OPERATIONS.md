@@ -27,8 +27,22 @@ exactly one of `EMBERMEND_IDENTITY_GRANTS` (a JSON array fixed at startup) or
 processes). A grants file is checked for changes at most every two seconds, so onboarding,
 narrowing or revoking a subject takes effect within seconds without a restart (log
 `grants.reloaded`). Replace it atomically (write a temporary file, then rename it). The file
-must be valid at startup; a later invalid version is logged as `grants.reload_failed` and
-the last valid grants stay in force until a valid file replaces it. With the environment
+must be valid at startup. A later version that cannot be loaded (invalid, unreadable or
+missing) is logged as `grants.reload_failed`, and the last valid grants stay in force for
+a grace period only: `EMBERMEND_AUTHORITY_RELOAD_GRACE_SECONDS` (0 to 86400, default 300;
+set the same value on the API and the worker). During the grace period `/health/ready`
+answers `degraded` (still 200) with the check `authority-reload` down. If no valid file
+has replaced the bad one by the end of it, the old grants are no longer used (log
+`grants.reload_failed_closed`): the API answers `503 IDENTITY_PROVIDER_UNAVAILABLE` to
+every request and `/health/ready` answers 503 with the check `authority` down, and the
+worker puts jobs back in the queue instead of running or failing them (log
+`worker.authority_unavailable`); a job's deadline still applies. A valid file restores
+service at the next check. This way a grants file edited to revoke someone cannot keep
+the revoked grant in force indefinitely because the new version has a mistake in it.
+The role scopes file of Oathweave role mode (`EMBERMEND_OATHWEAVE_ROLE_SCOPES_FILE`)
+follows the same rule, with the log names `role_scopes.reload_failed` and
+`role_scopes.reload_failed_closed`. Embermend has no metrics endpoint; alert on the
+readiness status or on those log events. With the environment
 variable, apply changes through the owning installer and verify the effective environments;
 restarting an already created container does not reload its Compose environment file.
 The worker checks each queued job and scheduled delivery against the grants in force at
