@@ -91,6 +91,17 @@ after the approval needs approving again closer to the time, or a longer setting
 standing policy authorization is not bounded by this setting: it ends with its policy.
 Production mutation policies stay disabled until explicitly authorized.
 
+## Vulnerability result limits
+
+A vulnerability assessment result comes from the assessed host. One result creates at
+most 2000 findings from at most 2000 advisories, with at most 100 packages and 100 CVEs
+for each advisory, keeping the most severe advisories when it is cut, and at most 1000
+of its CVEs are looked up in the threat feeds. When a limit is reached the findings'
+coverage is `partial` with failures named `vulnerability-result-limit:…`, the job result
+has the dropped counts under `limited`, and the worker logs
+`vulnerabilities.result_limited`. Treat such a result as a reason to look at the host:
+an ordinary host reports a few hundred advisories at most.
+
 ## Operator authority from Oathweave roles
 
 `EMBERMEND_AUTHORITY_SOURCE` chooses where operator authority comes from. `grants` (the

@@ -14,8 +14,9 @@ import { OathweaveError } from '@hivemagnus/hive-common/oathweave';
 import { AssessmentLedger } from '../../services/runtime/dist/assessment-ledger.js';
 import { reconcileDeploymentInventory } from '../../services/runtime/dist/deployment-inventory.js';
 import { createApi } from '../../services/runtime/dist/api.js';
+import { ingestVulnerabilities } from '../../services/runtime/dist/vulnerabilities.js';
 import { validateHiveEvent } from '@hivemagnus/hive-common/contracts';
-import { hiveEventPageSchema, hiveAuditPageSchema, hiveAuditRecordSchema, schedulePageSchema } from '@hivemagnus/embermend-contracts';
+import { hiveEventPageSchema, hiveAuditPageSchema, hiveAuditRecordSchema, schedulePageSchema, vulnerabilityAssessmentSchema } from '@hivemagnus/embermend-contracts';
 
 const url = process.env['DATABASE_URL'];
 if (!url || !new URL(url).pathname.startsWith('/embermend_test') || !['127.0.0.1', 'localhost'].includes(new URL(url).hostname)) throw new Error('Explicit loopback embermend_test PostgreSQL database required');
@@ -790,6 +791,30 @@ test('PostgreSQL-backed security and execution invariants', async t => {
     await legacy.service.dispatch(selfServing, old.id, 'fixture-action');
     await db.verification.create({ data: { id: 'fixture-verification', occurrenceId: occurrence().id, data: json(verification('fixture-verification', evidence().id)) } });
     await legacy.service.dispatch(selfServing, old.id, 'after-canary'); assert.equal(legacy.magnus.requests.length, 2);
+  });
+
+  await t.test('a vulnerability result larger than the limits creates a bounded number of findings and partial coverage', async () => {
+    const { service } = await reset();
+    const system: Actor = { id: 'worker:fixture-vulnerability-job', kind: 'integration', permissions: new Set(['read', 'evidence', 'ingest']), scope };
+    const advisory = (index: number, severity: string) => ({ definitionId: `fixture-definition-${index}`, title: `Fixture advisory ${index}`, severity, references: [], cves: [`CVE-2026-${10000 + index}`, `CVE-2026-${20000 + index}`, `CVE-2026-${30000 + index}`], packages: [0, 1, 2].map(item => ({ name: `fixture-package-${index}-${item}`, installedVersion: '1.0', architecture: 'amd64', fixedVersions: ['1.1'] })), vendorDecision: 'affected' });
+    const result = (advisories: unknown[]) => ({ ubuntuOval: { engine: 'fixture-engine', engineVersion: '1', vendor: 'ubuntu', platform: 'ubuntu-24.04', observedAt: now(), coverage: 'complete', failures: [], feed: { url: 'https://feeds.example.com/oval.xml', generatedAt: now(), sha256: 'b'.repeat(64) }, advisories, definitionCount: advisories.length, resultSha256: 'c'.repeat(64) } });
+    const request = { id: 'fixture-vulnerabilities', scope, targetId: 'fixture-node', kind: 'ubuntu' as const, imageRef: null, deadline: later() };
+    const asked: string[][] = []; const signals = async (cves: readonly string[]) => { asked.push([...cves]); return []; };
+    const limits = { advisories: 4, packagesPerAdvisory: 2, cvesPerAdvisory: 2, findings: 5, enrichedCves: 3 };
+    const before = await db.finding.count();
+    const flood = [...Array.from({ length: 200 }, (_, index) => advisory(index, 'Low')), advisory(999, 'Critical')];
+    const limited = await ingestVulnerabilities(service, system, vulnerabilityAssessmentSchema.parse(request), result(flood), 'fixture-flood-operation', { limits, signals });
+    assert.equal(limited.count, 5); assert.equal(await db.finding.count() - before, 5);
+    assert.equal(limited.coverage.status, 'partial'); assert.ok(limited.coverage.failures.some(item => item.startsWith('vulnerability-result-limit:advisories-dropped=')));
+    assert.deepEqual(asked.map(batch => batch.length), [3], 'threat-feed lookups are bounded as well');
+    assert.ok(limited.limited && limited.limited.advisories === 198 && limited.limited.cvesNotEnriched > 0);
+    // The critical advisory is among the kept ones, and each stored occurrence says its coverage was partial.
+    const kept = (await service.findings(operator)).filter(view => view.finding.kind === 'os-package');
+    assert.ok(kept.some(view => view.finding.weakness === 'fixture-definition-999' && view.finding.severity === 'critical'));
+    assert.ok(kept.every(view => view.occurrences.every(item => item.coverage.status === 'partial')));
+    // A result within the limits is unchanged: complete coverage and every finding.
+    const ordinary = await ingestVulnerabilities(service, system, vulnerabilityAssessmentSchema.parse({ ...request, id: 'fixture-ordinary' }), result([advisory(5000, 'High')]), 'fixture-ordinary-operation', { signals });
+    assert.equal(ordinary.count, 3); assert.equal(ordinary.coverage.status, 'complete'); assert.deepEqual(ordinary.coverage.failures, []); assert.equal(ordinary.limited, undefined);
   });
 
   await t.test('failed canary verification pauses a waiting campaign before another native dispatch', async () => {
