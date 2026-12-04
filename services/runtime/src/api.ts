@@ -119,7 +119,13 @@ export function createApi(service: Embermend, authenticate: Authenticate, option
   });
   app.get('/api/v1/exceptions', c => list(c, LEGACY_LIST_LIMITS.exceptions, query => service.records.exceptionsPage(c.get('actor'), query)));
   app.get('/api/v1/campaigns/:id/report', async c => c.json(await service.records.campaignReport(c.get('actor'), c.req.param('id'))));
-  app.get('/api/v1/findings', c => list(c, LEGACY_LIST_LIMITS.findings, query => service.findingsPage(c.get('actor'), query)));
+  app.get('/api/v1/findings', c => list(c, LEGACY_LIST_LIMITS.findings, query => service.findingsPage(c.get('actor'), query, c.req.query('occurrences') === 'page')));
+  app.get('/api/v1/findings/:id/occurrences', async c => {
+    let query: ListQuery;
+    try { query = parseFeedQuery(new URL(c.req.url).searchParams, { defaultLimit: LIST_DEFAULT_LIMIT, maxLimit: LIST_MAX_LIMIT }); }
+    catch { return c.json({ error: 'INVALID_LIST_QUERY' }, 400); }
+    return c.json(await service.occurrencesPage(c.get('actor'), c.req.param('id'), query));
+  });
   app.post('/api/v1/findings', async c => { const body = z.object({ finding: z.unknown(), occurrence: z.unknown() }).strict().parse(await c.req.json()); return c.json({ id: await service.finding(c.get('actor'), body.finding, body.occurrence) }, 201); });
   app.get('/api/v1/evidence/:id', async c => c.json(await service.readEvidence(c.get('actor'), c.req.param('id'))));
   app.post('/api/v1/evidence', async c => c.json({ id: await service.evidence(c.get('actor'), await c.req.json()) }, 201));

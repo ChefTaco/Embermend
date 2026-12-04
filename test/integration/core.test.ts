@@ -41,6 +41,42 @@ test('PostgreSQL-backed security and execution invariants', async t => {
     await service.entity(operator, target()); await service.evidence(operator, evidence()); await service.finding(operator, finding(), occurrence());
     return { magnus, service };
   };
+  await t.test('pages more than 1,000 visible occurrences and keeps scoped-out rows out of the cursor', async () => {
+    const { service } = await reset();
+    const original = (await service.findings(operator))[0];
+    assert.ok(original);
+    const id = original.finding.id;
+    const archived = occurrence();
+    const ids = Array.from({ length: 1_025 }, (_, n) => `occurrence-${String(n).padStart(4, '0')}`);
+    for (let offset = 0; offset < ids.length; offset += 250) {
+      await db.occurrence.createMany({ data: ids.slice(offset, offset + 250).map(key => ({
+        id: key, findingId: id, subjectId: archived.subjectId, data: json({ ...archived, id: key, findingId: id }),
+      })) });
+    }
+    await db.occurrence.create({ data: { id: 'hidden-occurrence', findingId: id, subjectId: 'unreconciled-fixture',
+      data: json({ ...archived, id: 'hidden-occurrence', findingId: id, subjectId: 'unreconciled-fixture', evidenceIds: [] }) } });
+    const app = createApi(service, async () => operator);
+    const read = (route: string) => app.request(`https://embermend.example.com/api/v1/${route}`, { headers: { Authorization: 'Bearer fixture' } });
+    const preview = await read('findings?occurrences=page');
+    assert.equal(preview.status, 200);
+    const [first] = z.array(z.object({ occurrences: z.array(z.object({ id: z.string() })), nextOccurrenceCursor: z.string() })).parse(await preview.json());
+    assert.ok(first);
+    const all = first.occurrences.map(row => row.id);
+    assert.equal(all.length, 50);
+    let cursor: string | null = first.nextOccurrenceCursor;
+    while (cursor) {
+      const response = await read(`findings/${id}/occurrences?limit=200&after=${encodeURIComponent(cursor)}`);
+      assert.equal(response.status, 200);
+      const page = z.object({ data: z.array(z.object({ id: z.string() })), nextCursor: z.string().nullable() }).parse(await response.json());
+      assert.ok(page.data.length <= 200);
+      all.push(...page.data.map(row => row.id));
+      cursor = page.nextCursor;
+    }
+    assert.equal(all.length, 1_026);
+    assert.equal(new Set(all).size, all.length);
+    assert.ok(ids.every(id => all.includes(id)));
+    assert.ok(!all.includes('hidden-occurrence'));
+  });
   await t.test('explanation and an exact decision are required before mutation', async () => {
     const { service, magnus } = await reset(); const proposed = await service.propose(coordinator, plan());
     await assert.rejects(service.dispatch(coordinator, proposed.id, 'fixture-action'), /PUBLICATION/); assert.equal(magnus.requests.length, 0);

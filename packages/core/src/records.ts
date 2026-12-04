@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { observationSchema, relationshipSchema, profileAssignmentSchema, profileSchema, entitySchema, evidenceSchema, findingSchema, occurrenceSchema, planSchema, verificationSchema, exceptionSchema, scheduleSchema, assessmentRequestSchema, vulnerabilityAssessmentSchema, scanRequestSchema, scopeSchema, type Actor } from '@hivemagnus/embermend-contracts';
+import { observationSchema, relationshipSchema, profileAssignmentSchema, profileSchema, entitySchema, evidenceSchema, findingSchema, planSchema, verificationSchema, exceptionSchema, scheduleSchema, assessmentRequestSchema, vulnerabilityAssessmentSchema, scanRequestSchema, scopeSchema, type Actor, type Occurrence } from '@hivemagnus/embermend-contracts';
 import { audit, digest, json, lock, within, type Database, type Transaction } from '@hivemagnus/embermend-store';
 import { DomainError, requirePermission } from './authorization.js';
-import { visibleOccurrences } from './occurrence-access.js';
-import { LEGACY_LIST_LIMITS, listPage, scopedPositions, scopedRelationshipPositions, scopedSchedulePositions, type ListQuery, type Page, type ScheduleFilter } from './listing.js';
+import { occurrenceBatches } from './occurrence-access.js';
+import { LEGACY_LIST_LIMITS, chunks, listPage, scopedPositions, scopedRelationshipPositions, scopedSchedulePositions, type ListQuery, type Page, type ScheduleFilter } from './listing.js';
 
 type Relationship = z.infer<typeof relationshipSchema>;
 type ProfileAssignment = z.infer<typeof profileAssignmentSchema>;
@@ -126,8 +126,15 @@ export class Records {
       for (const id of plan.findingIds) {
         const findingRow = await this.db.finding.findUnique({ where: { id } }); if (!findingRow) throw new DomainError('FINDING_MISSING');
         const finding = findingSchema.parse(findingRow.data); requirePermission(actor, 'read', finding.scope);
-        const occurrences = await visibleOccurrences(this.db, actor, (await this.db.occurrence.findMany({ where: { findingId: id } })).map(item => occurrenceSchema.parse(item.data)));
-        const verifications = (await this.db.verification.findMany({ where: { occurrenceId: { in: occurrences.map(item => item.id) } } })).map(item => verificationSchema.parse(item.data));
+        const occurrences: Occurrence[] = [];
+        const verifications: z.output<typeof verificationSchema>[] = [];
+        for await (const batch of occurrenceBatches(this.db, actor, [id])) {
+          occurrences.push(...batch);
+          for (const ids of chunks(batch.map(item => item.id))) {
+            const rows = await this.db.verification.findMany({ where: { occurrenceId: { in: ids } } });
+            for (const row of rows) verifications.push(verificationSchema.parse(row.data));
+          }
+        }
         findings.push({ finding, occurrences, verifications });
       }
       const executions = (await this.db.execution.findMany({ where: { planId: row.id, revision: plan.revision } })).map(item => ({ id: item.id, revision: item.revision, actionId: item.actionId, state: item.state, receipt: item.receipt }));
