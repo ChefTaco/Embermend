@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-04
+
+The additive occurrence paging index is managed by the Embermend migrator. A Hive suite upgrade into this release requires `--allow-migrations`. The older API keeps its full-list response.
+
 - Read finding occurrences in bounded batches. Findings can return a 50-occurrence preview with a cursor, and the occurrence endpoint pages the rest under the same scope checks.
 
 ## [0.8.0] - 2026-12-03
