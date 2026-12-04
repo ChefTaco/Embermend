@@ -2,7 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { z } from 'zod';
 import * as c from '../packages/contracts/dist/index.js';
 const source = await readFile(new URL('../services/runtime/src/api.ts', import.meta.url), 'utf8');
-const findings = z.array(z.object({ finding: c.findingSchema, occurrences: z.array(c.occurrenceSchema) }));
+const findings = z.array(z.object({ finding: c.findingSchema, occurrences: z.array(c.occurrenceSchema), nextOccurrenceCursor: z.string().nullable().optional() }));
 const idResult = z.object({ id: c.id });
 const jobResult = z.object({ jobId: c.id });
 const requests = new Map([
@@ -29,6 +29,12 @@ const queries = new Map([
   ['/hive/events', [{ name: 'after', in: 'query', required: false, description: 'Opaque cursor from a previous page; events strictly after it are returned', schema: { type: 'string', pattern: '^[A-Za-z0-9._~:-]{1,512}$' } }, { name: 'limit', in: 'query', required: false, description: 'Page size from 1 to 200; larger values are clamped to 200', schema: { type: 'integer', minimum: 1, default: 50 } }]],
 ]);
 for (const [path, item] of listItems) getResponses.set(path, listed(item));
+queries.set('/findings', [...listQuery, { name: 'occurrences', in: 'query', required: false, description: 'Use page to return up to 50 visible occurrences per finding with a continuation cursor', schema: { type: 'string', enum: ['page'] } }]);
+getResponses.set('/findings/:id/occurrences', z.object({ data: z.array(c.occurrenceSchema), nextCursor: z.string().nullable() }));
+queries.set('/findings/:id/occurrences', [
+  { ...listQuery[0], description: 'Opaque occurrence cursor from the finding preview or previous occurrence page' },
+  { ...listQuery[1], description: 'Occurrence page size from 1 to 200 (default 50)' },
+]);
 // Schedules are always one cursor page; `kind` and `enabled` filter it.
 getResponses.set('/schedules', c.schedulePageSchema);
 queries.set('/schedules', [

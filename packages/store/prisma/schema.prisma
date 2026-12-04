@@ -64,6 +64,7 @@ model Occurrence {
   data Json
   updatedAt DateTime @updatedAt
   @@index([findingId, subjectId])
+  @@index([findingId, id])
 }
 model Profile {
   id String

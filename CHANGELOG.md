@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Read finding occurrences in bounded batches. Findings can return a 50-occurrence preview with a cursor, and the occurrence endpoint pages the rest under the same scope checks.
+
 ## [0.8.0] - 2026-12-03
 
 Security release: authority is checked again at dispatch, an operator's approval is usable for at most 72 hours (`EMBERMEND_APPROVAL_MAX_HOURS`), a grants file that stops loading fails closed after a grace period (`EMBERMEND_AUTHORITY_RELOAD_GRACE_SECONDS`), a service cannot validate its own work, and one vulnerability assessment result creates a bounded number of findings. The API can also serve TLS itself. Adds migration `20261203000000_ingesting_actor` (suite upgrades need `--allow-migrations`); read the upgrade notes before upgrading.

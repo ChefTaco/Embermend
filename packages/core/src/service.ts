@@ -16,10 +16,10 @@ import { Builds } from './builds.js';
 import { retainHostCapture } from './finding-history.js';
 import { admitPublication } from './publication.js';
 import { admitRuntimeArtifact } from './runtime-artifact.js';
-import { visibleOccurrences } from './occurrence-access.js';
-import { LEGACY_LIST_LIMITS, chunks, listPage, scopedPlanPositions, scopedPositions, type ListQuery, type Page } from './listing.js';
+import { occurrenceBatches } from './occurrence-access.js';
+import { LEGACY_LIST_LIMITS, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT, chunks, decodeListCursor, encodeListCursor, listPage, scopedPlanPositions, scopedPositions, type ListQuery, type Page } from './listing.js';
 
-export interface FindingView { finding: Finding; occurrences: Occurrence[] }
+export interface FindingView { finding: Finding; occurrences: Occurrence[]; nextOccurrenceCursor?: string | null }
 export interface TimelineEntry {
   plan: Plan; digest: string; status: string;
   jobs: Array<{ id: string; kind: string; status: string; progress: number; deadline: string; cancelRequested: boolean; result: Prisma.JsonValue; error: string | null }>;
@@ -212,15 +212,48 @@ export class Embermend {
   }
   /** The most recently updated findings, as the unpaginated list has always returned them. */
   async findings(actor: Actor): Promise<FindingView[]> { return [...(await this.findingsPage(actor, { after: undefined, limit: LEGACY_LIST_LIMITS.findings })).data]; }
-  async findingsPage(actor: Actor, query: ListQuery): Promise<Page<FindingView>> {
+  async findingsPage(actor: Actor, query: ListQuery, pageOccurrences = false): Promise<Page<FindingView>> {
     requirePermission(actor, 'read', actor.scope);
     const positions = await scopedPositions(this.db, 'Finding', 'recent', actor.scope, query);
     const ids = positions.slice(0, query.limit).map(position => position.id);
     const findings = (await this.db.finding.findMany({ where: { id: { in: ids } } })).map(row => findingSchema.parse(row.data)).filter(finding => within(actor.scope, finding.scope));
-    const occurrences = new Map<string, Occurrence[]>();
-    for (const batch of chunks(findings.map(finding => finding.id))) for (const row of await this.db.occurrence.findMany({ where: { findingId: { in: batch } }, orderBy: { id: 'asc' } })) occurrences.set(row.findingId, [...occurrences.get(row.findingId) ?? [], occurrenceSchema.parse(row.data)]);
-    const visible = new Set((await visibleOccurrences(this.db, actor, [...occurrences.values()].flat())).map(occurrence => occurrence.id));
-    return listPage(positions, new Map(findings.map(finding => [finding.id, { finding, occurrences: (occurrences.get(finding.id) ?? []).filter(occurrence => visible.has(occurrence.id)) }])), query, 'recent');
+    const views = new Map<string, FindingView>();
+    for (const finding of findings) views.set(finding.id, { finding, occurrences: [] });
+    if (pageOccurrences) {
+      for (const view of views.values()) {
+        const page = await this.readOccurrencePage(actor, view.finding.id, { after: undefined, limit: LIST_DEFAULT_LIMIT });
+        view.occurrences = [...page.data];
+        view.nextOccurrenceCursor = page.nextCursor;
+      }
+    } else {
+      for (const ids of chunks([...views.keys()])) {
+        for await (const batch of occurrenceBatches(this.db, actor, ids)) {
+          for (const occurrence of batch) views.get(occurrence.findingId)?.occurrences.push(occurrence);
+        }
+      }
+    }
+    return listPage(positions, views, query, 'recent');
+  }
+
+  async occurrencesPage(actor: Actor, findingId: string, query: ListQuery): Promise<Page<Occurrence>> {
+    requirePermission(actor, 'read', actor.scope);
+    const row = await this.db.finding.findUnique({ where: { id: findingId } });
+    if (!row || !within(actor.scope, findingSchema.parse(row.data).scope)) throw new DomainError('NOT_FOUND', 404);
+    return this.readOccurrencePage(actor, findingId, query);
+  }
+
+  private async readOccurrencePage(actor: Actor, findingId: string, query: ListQuery): Promise<Page<Occurrence>> {
+    if (!Number.isInteger(query.limit) || query.limit < 1 || query.limit > LIST_MAX_LIMIT) throw new DomainError('INVALID_LIST_QUERY', 400);
+    const after = query.after === undefined ? undefined : decodeListCursor('id', query.after).id;
+    const data: Occurrence[] = [];
+    for await (const batch of occurrenceBatches(this.db, actor, [findingId], after)) {
+      for (const occurrence of batch) {
+        const last = data.at(-1);
+        if (data.length === query.limit && last) return { data, nextCursor: encodeListCursor('id', last) };
+        data.push(occurrence);
+      }
+    }
+    return { data, nextCursor: null };
   }
   async propose(actor: Actor, input: unknown): Promise<{ id: string; revision: number; digest: string }> {
     const plan = planSchema.parse(input); requirePermission(actor, 'propose', plan.scope);
